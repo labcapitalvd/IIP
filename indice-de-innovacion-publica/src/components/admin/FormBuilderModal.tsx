@@ -504,7 +504,16 @@ const QuestionEditor: React.FC<{
             </div>
           </div>
 
-          {!isLoop && <FieldTypeExtras field={fields[0]} onChange={(u) => updateField(fields[0].id, u)} />}
+          {!isLoop && kind !== 'share_info' && <FieldTypeExtras field={fields[0]} onChange={(u) => updateField(fields[0].id, u)} />}
+
+          {kind === 'share_info' && fields[1] && (
+            <div className="space-y-2 rounded-xl border border-sky-200 bg-sky-50/50 p-3">
+              <p className="text-[11px] font-bold text-sky-900">
+                Respuesta Sí / No + soporte obligatorio. Configure los documentos que se aceptan como soporte:
+              </p>
+              <FieldTypeExtras field={fields[1]} onChange={(u) => updateField(fields[1].id, { ...u, is_required: true })} />
+            </div>
+          )}
 
           {isLoop && (
             <div className="space-y-3">
