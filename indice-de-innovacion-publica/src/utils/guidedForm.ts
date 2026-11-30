@@ -4,7 +4,8 @@ import { getIndicators, getVariables, kindOf, questionFields, unpackMultiChoice,
 /**
  * Lógica pura del asistente de diligenciamiento (sin React):
  * recorrido Componente → Variable → Indicador, preguntas activas, validación y progreso.
- * Esta interfaz no maneja evidencias: las preguntas/campos de tipo `file` se ignoran.
+ * Los campos `file` solo se muestran en las preguntas «Brindar información» (Sí/No + soporte);
+ * en cualquier otra pregunta se ignoran.
  */
 
 export interface AnswerState {
@@ -67,8 +68,11 @@ export const buildIndicatorRefs = (form: IIPForm, selectedIds: string[] | null):
 
 const isFileField = (f: FormField) => f.field_type_code === 'file';
 
-/** Campos visibles/contables de una pregunta (sin archivos). */
-export const visibleFields = (q: FormQuestion): FormField[] => questionFields(q).filter((f) => !isFileField(f));
+/** Campos visibles/contables de una pregunta (sin archivos, salvo en «Brindar información»). */
+export const visibleFields = (q: FormQuestion): FormField[] => {
+  const fields = questionFields(q);
+  return kindOf(q) === 'share_info' ? fields : fields.filter((f) => !isFileField(f));
+};
 
 /** Una pregunta bucle con `depends_on` solo aplica si la pregunta de la que depende tiene esa respuesta. */
 export const isQuestionActive = (q: FormQuestion, siblings: FormQuestion[], answers: Record<string, any>): boolean => {

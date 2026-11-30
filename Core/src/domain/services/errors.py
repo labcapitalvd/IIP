@@ -226,3 +226,18 @@ class ReopenAlreadyPendingError(SubmissionError):
 class ReopenAlreadyResolvedError(SubmissionError):
     status_code = 409
     message = "This reopen request was already resolved."
+
+
+class FileUploadError(FormError):
+    status_code = 422
+    message = "The uploaded file is not valid for this field."
+
+
+class FileNotFoundError_(FormError):
+    status_code = 404
+    message = "The requested file does not exist."
+
+
+class FileAccessError(FormError):
+    status_code = 404  # no revelar la existencia del archivo
+    message = "The requested file does not exist."

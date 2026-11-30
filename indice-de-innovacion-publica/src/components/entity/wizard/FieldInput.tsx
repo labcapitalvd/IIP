@@ -1,6 +1,7 @@
-import React from 'react';
-import { AlertCircle } from 'lucide-react';
-import { FormField } from '../../../types';
+import React, { useRef, useState } from 'react';
+import { AlertCircle, Download, Loader2, Paperclip, X } from 'lucide-react';
+import { FileTypeInfo, FormField } from '../../../types';
+import { coreService } from '../../../services/coreService';
 import { unpackMultiChoice, unpackSingleChoice } from '../../../utils/formTree';
 
 interface FieldInputProps {
@@ -43,6 +44,113 @@ const Option: React.FC<{
     <span>{label}</span>
   </label>
 );
+
+let fileTypesPromise: Promise<FileTypeInfo[]> | null = null;
+const loadFileTypes = () => (fileTypesPromise ??= coreService.getFileTypes().catch(() => { fileTypesPromise = null; return []; }));
+
+const formatBytes = (n: number) => (n >= 1024 * 1024 ? `${(n / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+
+/** Carga de un soporte: sube el archivo al instante y guarda `{ id, filename }` como valor del campo. */
+const FileControl: React.FC<{
+  field: FormField;
+  domId: string;
+  value: any;
+  onChange: (v: any) => void;
+  borderCls: string;
+  a11y: Record<string, unknown>;
+}> = ({ field, domId, value, onChange, borderCls, a11y }) => {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [accept, setAccept] = useState<string | undefined>();
+  const [types, setTypes] = useState<FileTypeInfo[]>([]);
+
+  React.useEffect(() => {
+    let alive = true;
+    loadFileTypes().then((all) => {
+      if (!alive) return;
+      const mine = all.filter((t) => field.allowed_file_types?.includes(t.code));
+      setTypes(mine);
+      if (mine.length) setAccept(mine.map((t) => t.extension).join(','));
+    });
+    return () => { alive = false; };
+  }, [field.allowed_file_types]);
+
+  const pick = async (file: File | undefined) => {
+    if (!file) return;
+    setLocalError(null);
+    if (field.max_file_size && file.size > field.max_file_size) {
+      setLocalError(`El archivo supera el tamaño máximo de ${formatBytes(field.max_file_size)}.`);
+      return;
+    }
+    setBusy(true);
+    try {
+      const up = await coreService.uploadSupportFile(field.id, file);
+      onChange({ id: up.id, filename: up.filename, size: up.size });
+    } catch (e: any) {
+      setLocalError(e?.message || 'No se pudo subir el archivo.');
+    } finally {
+      setBusy(false);
+      if (inputRef.current) inputRef.current.value = '';
+    }
+  };
+
+  const download = async () => {
+    try {
+      const blob = await coreService.downloadSupportFile(value.id);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = value.filename || 'soporte';
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e: any) {
+      setLocalError(e?.message || 'No se pudo descargar el archivo.');
+    }
+  };
+
+  const formats = types.map((t) => t.extension).join(', ');
+  return (
+    <div className="space-y-2">
+      <input ref={inputRef} id={domId} type="file" accept={accept} className="sr-only" onChange={(e) => pick(e.target.files?.[0])} {...a11y} />
+      {value?.id ? (
+        <div className={`flex flex-wrap items-center gap-2 rounded-xl border bg-white px-3.5 py-2.5 ${borderCls}`}>
+          <Paperclip className="h-4 w-4 shrink-0 text-iip-navy-700" aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate text-[15px] font-semibold text-iip-ink">{value.filename}</span>
+          <button type="button" onClick={download} className="iip-focus flex items-center gap-1 rounded-lg px-2 py-1 text-sm font-semibold text-iip-navy-700 hover:bg-iip-sky">
+            <Download className="h-4 w-4" aria-hidden="true" /> Descargar
+          </button>
+          <button type="button" onClick={() => inputRef.current?.click()} disabled={busy} className="iip-focus rounded-lg px-2 py-1 text-sm font-semibold text-iip-navy-700 hover:bg-iip-sky">
+            {busy ? 'Subiendo…' : 'Reemplazar'}
+          </button>
+          <button type="button" onClick={() => onChange(undefined)} aria-label="Quitar soporte" className="iip-focus rounded-lg p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => inputRef.current?.click()}
+          disabled={busy}
+          className={`iip-focus flex w-full items-center justify-center gap-2 rounded-xl border-2 border-dashed bg-white px-4 py-4 text-[15px] font-semibold text-iip-navy-700 hover:bg-iip-sky ${borderCls}`}
+        >
+          {busy ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Paperclip className="h-4 w-4" aria-hidden="true" />}
+          {busy ? 'Subiendo…' : 'Adjuntar soporte'}
+        </button>
+      )}
+      <p className="text-xs text-iip-muted">
+        {formats ? `Formatos: ${formats}. ` : ''}
+        {field.max_file_size ? `Tamaño máximo: ${formatBytes(field.max_file_size)}.` : ''}
+      </p>
+      {localError && (
+        <p role="alert" className="flex items-center gap-1.5 text-sm font-semibold text-rose-700">
+          <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+          {localError}
+        </p>
+      )}
+    </div>
+  );
+};
 
 export const FieldInput: React.FC<FieldInputProps> = ({ field, value, onChange, error, domId, hideLabel }) => {
   const errId = `${domId}-err`;
@@ -151,6 +259,8 @@ export const FieldInput: React.FC<FieldInputProps> = ({ field, value, onChange, 
         })}
       </div>
     );
+  } else if (type === 'file') {
+    control = <FileControl field={field} domId={domId} value={value} onChange={onChange} borderCls={borderCls} a11y={a11y} />;
   } else if (type === 'numeric') {
     control = (
       <div className="relative max-w-xs">

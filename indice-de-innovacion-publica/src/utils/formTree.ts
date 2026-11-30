@@ -27,6 +27,7 @@ export const QUESTION_KINDS: { value: QuestionKind; label: string }[] = [
   { value: 'multi_choice', label: 'Selección múltiple' },
   { value: 'boolean', label: 'Sí / No' },
   { value: 'file', label: 'Archivo (carga de documentos)' },
+  { value: 'share_info', label: 'Brindar información' },
   { value: 'loop', label: 'Bucle (tarjetas repetibles)' },
 ];
 
@@ -41,10 +42,10 @@ export const LOOP_FIELD_KINDS: { value: FormField['field_type_code']; label: str
   { value: 'file', label: 'Archivo' },
 ];
 
-export const kindToFieldType = (kind: Exclude<QuestionKind, 'loop'>): FormField['field_type_code'] =>
+export const kindToFieldType = (kind: Exclude<QuestionKind, 'loop' | 'share_info'>): FormField['field_type_code'] =>
   kind === 'single_choice' ? 'singlechoice' : kind === 'multi_choice' ? 'multichoice' : kind;
 
-export const fieldTypeToKind = (t: FormField['field_type_code']): Exclude<QuestionKind, 'loop'> =>
+export const fieldTypeToKind = (t: FormField['field_type_code']): Exclude<QuestionKind, 'loop' | 'share_info'> =>
   t === 'singlechoice' ? 'single_choice' : t === 'multichoice' ? 'multi_choice' : (t === 'date' ? 'text' : t);
 
 let counter = 0;
@@ -84,6 +85,13 @@ export const newQuestion = (kind: QuestionKind, n: number): FormQuestion => {
   const base = { id: uid('q'), code, label: '', help_text: '', question_kind: kind, is_required: true, depends_on: null as FormQuestion['depends_on'] };
   if (kind === 'loop') {
     return { ...base, card_template: emptyCard(code, 'Detalle', [newField(1, 'text', '')], true) };
+  }
+  if (kind === 'share_info') {
+    // «Brindar información»: respuesta Sí/No + soporte (archivo) siempre obligatorio.
+    return {
+      ...base,
+      card_template: emptyCard(code, code, [newField(1, 'boolean'), newField(2, 'file', 'Soporte')], false),
+    };
   }
   return { ...base, card_template: emptyCard(code, code, [newField(1, kindToFieldType(kind))], false) };
 };
@@ -130,9 +138,17 @@ export const newComponent = (n: number): FormSection => {
 export const questionFields = (q: FormQuestion): FormField[] =>
   q.card_template.field_groups.flatMap((g) => g.fields);
 
+/** «Brindar información» se guarda como dos campos: Sí/No + soporte (archivo). */
+export const isShareInfoFields = (fields: { field_type_code: string }[]): boolean =>
+  fields.length === 2 && fields[0].field_type_code === 'boolean' && fields[1].field_type_code === 'file';
+
 /** Tipo efectivo de una pregunta (tolera datos antiguos sin `question_kind`). */
-export const kindOf = (q: FormQuestion): QuestionKind =>
-  q.question_kind ?? (q.card_template.is_repeatable ? 'loop' : fieldTypeToKind(questionFields(q)[0]?.field_type_code ?? 'text'));
+export const kindOf = (q: FormQuestion): QuestionKind => {
+  if (q.question_kind) return q.question_kind;
+  if (q.card_template.is_repeatable) return 'loop';
+  const fields = questionFields(q);
+  return isShareInfoFields(fields) ? 'share_info' : fieldTypeToKind(fields[0]?.field_type_code ?? 'text');
+};
 
 /**
  * Numeración visible: preguntas simples 1, 2, 3…; un bucle que depende de la
@@ -591,7 +607,11 @@ export const fromFormTree = (tree: FormTree): IIPForm => {
       order_index: i + 1,
       weight: q.weight ?? 0,
       grading_guide: q.grading_guide ?? '',
-      question_kind: q.is_loop ? 'loop' : fieldTypeToKind(firstType),
+      question_kind: q.is_loop
+        ? 'loop'
+        : isShareInfoFields(groups.flatMap((g) => g.fields.map(field)))
+          ? 'share_info'
+          : fieldTypeToKind(firstType),
       is_required: q.required,
       depends_on: q.depends_on ? { question_id: q.depends_on.question_id, value: q.depends_on.expected_value } : null,
       source_question_id: q.source_question_id ?? null,
