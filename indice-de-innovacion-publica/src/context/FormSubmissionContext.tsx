@@ -479,7 +479,7 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode }> = (
           };
         }
         case 'file':
-          return { type: 'file', field_id, value: String(rawVal) };
+          return { type: 'file', field_id, value: typeof rawVal === 'object' ? String((rawVal as any).id) : String(rawVal) };
         case 'text':
         default:
           return { type: 'text', field_id, value: String(rawVal) };

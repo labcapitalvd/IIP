@@ -50,3 +50,11 @@ class ResponseFiles(ResponseFile):
     files: Annotated[list[str], Len(min_length=1, max_length=512)] = Field(
         ..., description="Lista de archivos"
     )
+
+
+class ResponseUploadedFile(UuidSchema):
+    """Archivo ya almacenado; su `id` se envía como valor de la respuesta `file`."""
+
+    filename: str
+    size: int = Field(..., description="Tamaño en bytes")
+    mime_type: str

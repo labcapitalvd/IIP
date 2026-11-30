@@ -47,6 +47,8 @@ interface AnswerApi {
 }
 
 const rawAnswerValue = (a: AnswerApi): any => {
+  // Soportes: el valor es el id del archivo; se conserva el nombre para mostrarlo.
+  if (a.type === 'file') return a.value ? { id: String(a.value), filename: a.display } : undefined;
   if (a.other_text && a.value != null) {
     return { choice_id: String(a.value), other_text: a.other_text };
   }
@@ -495,6 +497,29 @@ export const coreService = {
       if (err?.status === 404) return null;
       throw err;
     }
+  },
+
+  /** POST /public/files — sube un soporte para un campo `file` (el servidor valida tipo y tamaño). */
+  async uploadSupportFile(fieldId: string, file: File): Promise<{ id: string; filename: string; size: number }> {
+    const formData = new FormData();
+    formData.append('field_id', fieldId);
+    formData.append('file', file);
+    const { data } = await apiClient.request<{ id: string; filename: string; size: number }>('core', '/public/files', {
+      method: 'POST',
+      requiresAuth: true,
+      formData,
+    });
+    return data;
+  },
+
+  /** GET /public/files/{id} — descarga un soporte. */
+  async downloadSupportFile(fileId: string): Promise<Blob> {
+    const { data } = await apiClient.request<Blob>('core', `/public/files/${fileId}`, {
+      method: 'GET',
+      requiresAuth: true,
+      asBlob: true,
+    });
+    return data;
   },
 
   /** GET /public/forms/file-types */

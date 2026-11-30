@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, ChevronDown, Plus, Trash2 } from 'lucide-react';
 import { useFormSubmission } from '../../../context/FormSubmissionContext';
 import { FormQuestion, FormSection } from '../../../types';
-import { numberQuestions } from '../../../utils/formTree';
+import { kindOf, numberQuestions } from '../../../utils/formTree';
 import { activeQuestions, visibleFields } from '../../../utils/guidedForm';
 import { FieldInput } from './FieldInput';
 
@@ -180,18 +180,19 @@ export const IndicatorForm: React.FC<{ indicator: FormSection }> = ({ indicator 
 
         const fields = visibleFields(q);
         const single = fields.length === 1;
+        const share = kindOf(q) === 'share_info';
         return (
           <section key={q.id} className="space-y-3" aria-label={q.label}>
             {statement}
             <div className="space-y-4">
-              {fields.map((f) => (
+              {fields.map((f, fi) => (
                 <FieldInput
                   key={f.id}
                   field={f}
                   domId={f.id}
                   value={answers[f.id]}
                   error={errors[f.id]}
-                  hideLabel={single && (!f.label || f.label === q.label)}
+                  hideLabel={(single || (share && fi === 0)) && (!f.label || f.label === q.label)}
                   onChange={(v) => setFieldValue(f.id, v)}
                 />
               ))}
