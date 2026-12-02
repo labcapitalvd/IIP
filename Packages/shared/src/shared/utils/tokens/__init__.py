@@ -1,5 +1,5 @@
 from .tokens import AccessContext, SessionContext
-from .tokens import generate_token, decode_token, get_claims 
+from .tokens import generate_token, decode_token, decode_token_allow_expired, get_claims
 
 
 __all__ = [
@@ -7,5 +7,6 @@ __all__ = [
     "SessionContext",
     "generate_token",
     "decode_token",
+    "decode_token_allow_expired",
     "get_claims",
 ]

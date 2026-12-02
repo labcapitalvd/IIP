@@ -1,5 +1,6 @@
+import asyncio
 import os
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -14,6 +15,8 @@ from shared.utils import (
 )
 
 
+from application.drive_sweeper import run_drive_sweeper_loop
+from infrastructure.google_drive import drive_client, get_public_cors_origins
 from routers.actors import router_actors
 from routers.actors import router_actor_segments
 from routers.submissions import router as router_submissions
@@ -22,6 +25,7 @@ from routers.historical import router as router_historical
 from routers.assignments import router as router_assignments
 from routers.parameters import router as router_parameters
 from routers.files import router as router_files
+from routers.files_private import router as router_files_private
 
 configure_logging()
 
@@ -38,12 +42,7 @@ logger = getLogger(__name__)
 if not PRODUCTION_MODE:
     # Browsers must use X-Platform: web (httpOnly refresh cookie), which needs
     # credentialed CORS and therefore explicit origins (never "*").
-    PUBLIC_ORIGINS = [
-        "http://localhost:4287",
-        "http://127.0.0.1:4287",
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-    ]
+    PUBLIC_ORIGINS = get_public_cors_origins()
     PUBLIC_METHODS = ["*"]
     PUBLIC_HEADERS = ["*"]
 
@@ -51,7 +50,7 @@ if not PRODUCTION_MODE:
     PRIVATE_ALLOWED_HOSTS = ["*"]
 
 else:
-    PUBLIC_ORIGINS = [item.strip() for item in PUBLIC.split(",") if item.strip()]
+    PUBLIC_ORIGINS = get_public_cors_origins()
     PUBLIC_METHODS = ["GET", "POST", "PUT", "DELETE", "OPTIONS"]
     PUBLIC_HEADERS = [
         "Authorization",
@@ -64,7 +63,9 @@ else:
         "X-Platform",
     ]
     PRIVATE_ORIGINS = [item.strip() for item in PRIVATE.split(",") if item.strip()]
-    PRIVATE_ALLOWED_HOSTS = ["frontend"]
+    PRIVATE_ALLOWED_HOSTS = list(
+        dict.fromkeys(["frontend", "auth", os.getenv("HOST_CORE", "core")])
+    )
 
 ##############################################################################################
 # Context Manager
@@ -72,8 +73,16 @@ else:
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
-    yield
+async def root_lifespan(app: FastAPI):
+    await drive_client.start()
+    sweeper_task = asyncio.create_task(run_drive_sweeper_loop())
+    try:
+        yield
+    finally:
+        sweeper_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await sweeper_task
+        await drive_client.close()
 
 
 ##############################################################################################
@@ -84,7 +93,7 @@ api = FastAPI(
     title="Main API",
     description="API para consumo de la data del HUB.",
     version=VERSION,
-    lifespan=lifespan,
+    lifespan=root_lifespan,
 )
 
 api_private = FastAPI(
@@ -101,7 +110,6 @@ Algunos de los métodos disponibles son:
 Tenga en cuenta que algunos endpoints están protegidos por autenticación y autorización. Por favor escribanos a labcapital@veeduriadistrital.gov.co para obtener más información.
 """,
     version=VERSION,
-    lifespan=lifespan,
     openapi_tags=[
         {"name": "Autenticación", "description": "Endpoints para autenticación"},
     ],
@@ -121,7 +129,6 @@ Algunos de los métodos disponibles son:
 Tenga en cuenta que algunos endpoints están protegidos por autenticación y autorización. Por favor escribanos a labcapital@veeduriadistrital.gov.co para obtener más información.
 """,
     version=VERSION,
-    lifespan=lifespan,
     openapi_tags=[
         {
             "name": "Autenticación",
@@ -172,7 +179,7 @@ logger.info(f"Node app allow_credentials: {COOKIES_SECURE}")
 ##############################################################################################
 public_routers = [router_actors, router_actor_segments, router_submissions, router_assignments, router_historical, router_forms, router_parameters, router_files]
 
-private_routers = []
+private_routers = [router_files_private]
 
 all_routers = public_routers + private_routers
 

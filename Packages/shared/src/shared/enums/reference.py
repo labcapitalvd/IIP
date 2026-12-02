@@ -158,6 +158,11 @@ class RuleTypesEnum(Enum):
         "Maximum File Size",
         "Maximum size in bytes of a file uploaded to a file field.",
     )
+    MAX_FILES = (
+        "max_files",
+        "Maximum Files",
+        "Maximum number of files allowed in a file field.",
+    )
 
     def __init__(self, code: str, label: str, description: str):
         self._code = code

@@ -2,7 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Download, X } from 'lucide-react';
 import { FormField, IIPForm } from '../../../types';
-import { AnswerState, activeQuestions, buildIndicatorRefs, isFilled, visibleFields } from '../../../utils/guidedForm';
+import { AnswerState, activeQuestionFields, activeQuestions, buildIndicatorRefs, isFilled, visibleFields } from '../../../utils/guidedForm';
 import { numberQuestions, unpackMultiChoice, unpackSingleChoice } from '../../../utils/formTree';
 
 /** Texto legible de una respuesta (etiquetas de opciones en lugar de ids). */
@@ -31,6 +31,11 @@ export const answerText = (f: FormField, v: any): string => {
       return `${v}${f.unit ? ` ${f.unit}` : ''}`;
     case 'date':
       return new Date(`${v}T00:00:00`).toLocaleDateString('es-CO', { day: '2-digit', month: 'long', year: 'numeric' });
+    case 'file':
+      if (Array.isArray(v)) {
+        return v.map((item) => (typeof item === 'object' && item !== null ? item.filename || 'Archivo adjunto' : String(item))).join(', ');
+      }
+      return typeof v === 'object' && v !== null ? v.filename || 'Archivo adjunto' : String(v);
     default:
       return String(v);
   }
@@ -129,9 +134,9 @@ export const AnswersReport: React.FC<Props> = ({ form, selectedIds, state, entit
                               )
                             ) : (
                               <div className="mt-0.5 space-y-0.5">
-                                {visibleFields(q).map((f) => (
+                                {activeQuestionFields(q, state.answers).map((f, _, arr) => (
                                   <p key={f.id}>
-                                    {visibleFields(q).length > 1 && f.label && <span className="text-iip-muted">{f.label}: </span>}
+                                    {arr.length > 1 && f.label && <span className="text-iip-muted">{f.label}: </span>}
                                     <Value text={answerText(f, state.answers[f.id])} />
                                   </p>
                                 ))}

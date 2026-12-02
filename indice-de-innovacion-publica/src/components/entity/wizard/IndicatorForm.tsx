@@ -3,7 +3,7 @@ import { AlertCircle, ChevronDown, Plus, Trash2 } from 'lucide-react';
 import { useFormSubmission } from '../../../context/FormSubmissionContext';
 import { FormQuestion, FormSection } from '../../../types';
 import { kindOf, numberQuestions } from '../../../utils/formTree';
-import { activeQuestions, visibleFields } from '../../../utils/guidedForm';
+import { activeQuestionFields, activeQuestions, visibleFields } from '../../../utils/guidedForm';
 import { FieldInput } from './FieldInput';
 
 type CardEntry = { id: string; title: string; answers: Record<string, any>; parent_id?: string | null };
@@ -93,6 +93,7 @@ export const IndicatorForm: React.FC<{ indicator: FormSection }> = ({ indicator 
                 domId={`${entry.id}_${f.id}`}
                 value={entry.answers[f.id]}
                 error={errors[`${entry.id}_${f.id}`]}
+                loopName={entry.title?.trim() || fallback}
                 onChange={(v) => setCardEntryFieldValue(q.id, entry.id, f.id, v)}
               />
             </div>
@@ -178,7 +179,7 @@ export const IndicatorForm: React.FC<{ indicator: FormSection }> = ({ indicator 
           );
         }
 
-        const fields = visibleFields(q);
+        const fields = activeQuestionFields(q, answers);
         const single = fields.length === 1;
         const share = kindOf(q) === 'share_info';
         return (

@@ -1,6 +1,8 @@
-from typing import Annotated
+from datetime import datetime
+from typing import Annotated, Literal
+from uuid import UUID
 from annotated_types import Len
-from pydantic import Field
+from pydantic import BaseModel, Field
 from fastapi import UploadFile
 
 from shared.schemas import UuidSchema
@@ -58,3 +60,40 @@ class ResponseUploadedFile(UuidSchema):
     filename: str
     size: int = Field(..., description="Tamaño en bytes")
     mime_type: str
+
+
+class RequestInitDriveUpload(BaseModel):
+    """Solicitud ligera para abrir una sesión de subida directa hacia Google Drive."""
+
+    field_id: UUID
+    filename: str = Field(..., min_length=1, max_length=255)
+    mime_type: str = Field(default="application/octet-stream", min_length=1, max_length=255)
+    size: int = Field(..., gt=0, description="Tamaño exacto del archivo en bytes")
+    loop_name: str | None = Field(default=None, max_length=255)
+
+
+class RequestCompleteDriveUpload(BaseModel):
+    """Confirmación opcional de subida con identificador de soporte previo a sobrescribir."""
+
+    replace_file_id: UUID | None = None
+
+
+class ResponseInitDriveUpload(BaseModel):
+    """URL resumable temporal de Google Drive para subida directa desde el navegador."""
+
+    upload_id: UUID
+    upload_url: str
+    chunk_size: int
+    expires_at: datetime
+
+
+class ResponseFileAccess(BaseModel):
+    """Enlace temporal para visualizar/descargar el soporte tras validar sesión y política."""
+
+    storage_provider: Literal["google_drive", "local"]
+    view_url: str
+    download_url: str
+    filename: str
+    mime_type: str
+    size: int
+    expires_at: datetime | None = None

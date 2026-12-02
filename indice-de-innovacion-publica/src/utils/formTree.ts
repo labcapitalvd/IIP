@@ -52,6 +52,22 @@ let counter = 0;
 export const uid = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${(counter++).toString(36)}`;
 
 export const DEFAULT_MAX_FILE_SIZE = 5 * 1024 * 1024;
+export const DEFAULT_MAX_FILES = 1;
+
+export const parseExtensionsInput = (raw: string): string[] => {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim().toLowerCase();
+    if (!trimmed) continue;
+    const ext = trimmed.startsWith('.') ? trimmed : `.${trimmed}`;
+    if (!seen.has(ext)) {
+      seen.add(ext);
+      out.push(ext);
+    }
+  }
+  return out;
+};
 
 export const isChoiceType = (t: FormField['field_type_code']) => t === 'singlechoice' || t === 'multichoice';
 
@@ -68,7 +84,9 @@ export const newField = (n: number, type: FormField['field_type_code'], label = 
   unit: undefined,
   min_value: type === 'numeric' ? 0 : undefined,
   allowed_file_types: type === 'file' ? [] : undefined,
+  custom_file_extensions: type === 'file' ? [] : undefined,
   max_file_size: type === 'file' ? DEFAULT_MAX_FILE_SIZE : undefined,
+  max_files: type === 'file' ? DEFAULT_MAX_FILES : undefined,
 });
 
 const emptyCard = (code: string, label: string, fields: FormField[], repeatable: boolean): CardTemplate => ({
@@ -437,8 +455,16 @@ export const findFormIssue = (form: IIPForm): FormIssue | null => {
           for (const f of fields) {
             if (kind === 'loop' && !labelOk(f.label)) return at(`${qn}: todos los campos de la tarjeta necesitan nombre.`, q.id);
             if (f.field_type_code === 'file') {
-              if (!f.allowed_file_types?.length) return at(`${qn}: seleccione al menos un tipo de archivo permitido.`, q.id);
+              if (!f.allowed_file_types?.length && !f.custom_file_extensions?.length) {
+                return at(`${qn}: seleccione o indique al menos una extensión de archivo permitida.`, q.id);
+              }
+              for (const ext of f.custom_file_extensions ?? []) {
+                if (!/^\.[a-z0-9]{1,15}$/i.test(ext)) {
+                  return at(`${qn}: extensión no válida «${ext}». Use formato .xxx separado por comas (ej. .csv, .sav).`, q.id);
+                }
+              }
               if (!f.max_file_size || f.max_file_size <= 0) return at(`${qn}: indique el tamaño máximo del archivo.`, q.id);
+              if (!f.max_files || f.max_files < 1) return at(`${qn}: indique la cantidad máxima de archivos (mínimo 1).`, q.id);
             }
             if (f.field_type_code === 'numeric') {
               if (!f.unit?.trim()) return at(`${qn}: indique la unidad de la pregunta numérica.`, q.id);
@@ -514,7 +540,9 @@ export const toCreateFormRequest = (form: IIPForm) => {
             field_type_code: FIELD_TYPE_API[f.field_type_code],
             display_order: fi,
             allowed_file_type_codes: f.field_type_code === 'file' ? (f.allowed_file_types ?? []) : [],
+            custom_file_extensions: f.field_type_code === 'file' ? (f.custom_file_extensions ?? []) : [],
             max_file_size: f.field_type_code === 'file' ? (f.max_file_size ?? null) : null,
+            max_files: f.field_type_code === 'file' ? (f.max_files ?? DEFAULT_MAX_FILES) : null,
             unit: f.field_type_code === 'numeric' ? (f.unit?.trim() || null) : null,
             min_value: f.field_type_code === 'numeric' ? (f.min_value ?? 0) : null,
             max_value: f.field_type_code === 'numeric' ? (f.max_value ?? null) : null,
@@ -588,7 +616,9 @@ export const fromFormTree = (tree: FormTree): IIPForm => {
           }))
         : undefined,
       allowed_file_types: type === 'file' ? f.allowed_file_type_codes : undefined,
+      custom_file_extensions: type === 'file' ? [] : undefined,
       max_file_size: type === 'file' ? (f.max_file_size ?? DEFAULT_MAX_FILE_SIZE) : undefined,
+      max_files: type === 'file' ? (f.max_files ?? DEFAULT_MAX_FILES) : undefined,
       unit: type === 'numeric' ? (f.unit ?? undefined) : undefined,
       min_value: type === 'numeric' ? (f.min_value ?? 0) : undefined,
       max_value: type === 'numeric' ? (f.max_value ?? undefined) : undefined,

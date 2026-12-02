@@ -90,3 +90,11 @@ class TargetTable(CoreTargetTable):
     ANSWERS_TEXT = TableInfo("answers_texts", "submissions")
     ANSWERS_CHOICE_TEXTS = TableInfo("answers_choice_texts", "submissions")
     LINK_CHOICE_MULTICHOICE = TableInfo("choice_multichoice_links", "links")
+
+
+class DriveTargetTable:
+    """Tablas operativas de integración con Google Drive (fuera de TargetTableEnum)."""
+
+    DRIVE_FOLDERS = TableInfo("drive_folders", "files")
+    DRIVE_UPLOAD_SESSIONS = TableInfo("drive_upload_sessions", "files")
+    DRIVE_ACCESS_GRANTS = TableInfo("drive_access_grants", "files")

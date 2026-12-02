@@ -146,6 +146,7 @@ services:
       - postgres_password
       - valkey_password
       - fernet_password
+      - google_drive_oauth
     networks:
       - app_db_net
       - app_nginx
@@ -227,3 +228,6 @@ secrets:
 
   https_private:
     file: ./Secrets/vd-cert.key
+
+  google_drive_oauth:
+    file: ./Secrets/google_drive_oauth.json

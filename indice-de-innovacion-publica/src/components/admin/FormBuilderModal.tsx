@@ -18,6 +18,7 @@ import {
 import { FORM_ICONS, FormIcon } from '../common/formIcons';
 import {
   DEFAULT_MAX_FILE_SIZE,
+  DEFAULT_MAX_FILES,
   LOOP_FIELD_KINDS,
   QUESTION_KINDS,
   TARGET_WEIGHT,
@@ -27,6 +28,7 @@ import {
   getIndicators,
   getVariables,
   isChoiceType,
+  parseExtensionsInput,
   kindOf,
   newChoice,
   newField,
@@ -240,26 +242,25 @@ const ChoicesEditor: React.FC<{
   );
 };
 
-/** Campo `file`: tipos de archivo permitidos y tamaño máximo. */
+/** Campo `file`: tipos de archivo permitidos, extensiones adicionales, tamaño máximo y cantidad. */
 const FileExtras: React.FC<{
   field: FormField;
   onChange: (updates: Partial<FormField>) => void;
 }> = ({ field, onChange }) => {
   const fileTypes = useContext(FileTypesCtx);
   const selected = field.allowed_file_types ?? [];
-  const limit = selected.length
-    ? Math.min(...fileTypes.filter((t) => selected.includes(t.code)).map((t) => t.max_size))
-    : null;
+  const [customText, setCustomText] = useState((field.custom_file_extensions ?? []).join(', '));
+
+  useEffect(() => {
+    setCustomText((field.custom_file_extensions ?? []).join(', '));
+  }, [field.id]);
+
   const categories = [...new Set(fileTypes.map((t) => t.category))];
 
   const toggle = (code: string) => {
     const next = selected.includes(code) ? selected.filter((c) => c !== code) : [...selected, code];
-    const nextLimit = next.length
-      ? Math.min(...fileTypes.filter((t) => next.includes(t.code)).map((t) => t.max_size))
-      : null;
     onChange({
       allowed_file_types: next,
-      max_file_size: nextLimit && (field.max_file_size ?? 0) > nextLimit ? nextLimit : field.max_file_size,
     });
   };
 
@@ -269,7 +270,7 @@ const FileExtras: React.FC<{
       {fileTypes.length === 0 && <p className="text-[11px] text-slate-500">Cargando tipos de archivo…</p>}
       {categories.map((cat) => (
         <div key={cat} className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[10px] uppercase tracking-wider text-slate-400 w-20 shrink-0">{cat}</span>
+          <span className="text-[10px] uppercase tracking-wider text-slate-400 w-24 shrink-0 truncate">{cat}</span>
           {fileTypes
             .filter((t) => t.category === cat)
             .map((t) => (
@@ -288,6 +289,25 @@ const FileExtras: React.FC<{
             ))}
         </div>
       ))}
+      <div>
+        <label className={labelCls}>Otras extensiones (separadas por coma, indicando el .xxx)</label>
+        <input
+          type="text"
+          placeholder="Ej: .csv, .sav, .geojson"
+          className={inputCls}
+          value={customText}
+          onChange={(e) => {
+            const raw = e.target.value;
+            setCustomText(raw);
+            onChange({ custom_file_extensions: parseExtensionsInput(raw) });
+          }}
+          onBlur={() => {
+            const parsed = parseExtensionsInput(customText);
+            setCustomText(parsed.join(', '));
+            onChange({ custom_file_extensions: parsed });
+          }}
+        />
+      </div>
       <div className="flex flex-wrap items-end gap-3">
         <div>
           <label className={labelCls}>Tamaño máximo (MB) *</label>
@@ -299,13 +319,25 @@ const FileExtras: React.FC<{
             value={field.max_file_size ? +(field.max_file_size / MB).toFixed(2) : ''}
             onChange={(e) => {
               const bytes = Math.round(Number(e.target.value) * MB);
-              onChange({ max_file_size: limit ? Math.min(bytes, limit) : bytes });
+              onChange({ max_file_size: bytes > 0 ? bytes : 0 });
             }}
           />
         </div>
-        <p className="text-[11px] text-slate-500 pb-2">
-          {limit ? `Límite de los tipos elegidos: ${formatSize(limit)}.` : 'Elija al menos un tipo para ver el límite.'}
-        </p>
+        <div>
+          <label className={labelCls}>Cantidad máx. archivos *</label>
+          <input
+            type="number"
+            min={1}
+            max={50}
+            step={1}
+            className={`${inputCls} !w-32`}
+            value={field.max_files ?? DEFAULT_MAX_FILES}
+            onChange={(e) => {
+              const raw = Math.floor(Number(e.target.value));
+              onChange({ max_files: Number.isFinite(raw) ? Math.min(50, Math.max(1, raw)) : 1 });
+            }}
+          />
+        </div>
       </div>
     </div>
   );
@@ -631,7 +663,9 @@ const QuestionEditor: React.FC<{
                               field_type_id: `ft-${t}`,
                               choices: isChoiceType(t) ? (f.choices?.length ? f.choices : [newChoice(1), newChoice(2)]) : undefined,
                               allowed_file_types: t === 'file' ? (f.allowed_file_types ?? []) : undefined,
+                              custom_file_extensions: t === 'file' ? (f.custom_file_extensions ?? []) : undefined,
                               max_file_size: t === 'file' ? (f.max_file_size ?? DEFAULT_MAX_FILE_SIZE) : undefined,
+                              max_files: t === 'file' ? (f.max_files ?? DEFAULT_MAX_FILES) : undefined,
                               min_value: t === 'numeric' ? (f.min_value ?? 0) : undefined,
                             });
                           }}

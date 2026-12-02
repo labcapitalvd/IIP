@@ -1,4 +1,5 @@
 import { apiClient } from './apiClient';
+import { uploadToDriveResumable } from './driveUpload';
 import {
   Actor,
   ActorCreatePayload,
@@ -44,11 +45,18 @@ interface AnswerApi {
   display: string;
   other_text?: string | null;
   other_texts?: Record<string, string> | null;
+  files?: Array<{ id: string; filename: string }> | null;
 }
 
 const rawAnswerValue = (a: AnswerApi): any => {
-  // Soportes: el valor es el id del archivo; se conserva el nombre para mostrarlo.
-  if (a.type === 'file') return a.value ? { id: String(a.value), filename: a.display } : undefined;
+  // Soportes: uno o varios archivos ({ id, filename }).
+  if (a.type === 'file') {
+    if (a.files && a.files.length > 0) {
+      const mapped = a.files.map((f) => ({ id: String(f.id), filename: f.filename }));
+      return mapped.length === 1 ? mapped[0] : mapped;
+    }
+    return a.value ? { id: String(a.value), filename: a.display } : undefined;
+  }
   if (a.other_text && a.value != null) {
     return { choice_id: String(a.value), other_text: a.other_text };
   }
@@ -499,20 +507,105 @@ export const coreService = {
     }
   },
 
-  /** POST /public/files — sube un soporte para un campo `file` (el servidor valida tipo y tamaño). */
-  async uploadSupportFile(fieldId: string, file: File): Promise<{ id: string; filename: string; size: number }> {
-    const formData = new FormData();
-    formData.append('field_id', fieldId);
-    formData.append('file', file);
-    const { data } = await apiClient.request<{ id: string; filename: string; size: number }>('core', '/public/files', {
+  /** Subida directa resumible hacia Google Drive (0 bytes por el servidor backend). */
+  async uploadSupportFile(
+    fieldId: string,
+    file: File,
+    opts?: { onProgress?: (percent: number) => void; signal?: AbortSignal; replaceFileId?: string; loopName?: string }
+  ): Promise<{ id: string; filename: string; size: number; mime_type?: string }> {
+    const { data: init } = await apiClient.request<{
+      upload_id: string;
+      upload_url: string;
+      chunk_size: number;
+      expires_at: string;
+    }>('core', '/public/files/uploads/init', {
       method: 'POST',
       requiresAuth: true,
-      formData,
+      body: {
+        field_id: fieldId,
+        filename: file.name,
+        mime_type: file.type || 'application/octet-stream',
+        size: file.size,
+        ...(opts?.loopName ? { loop_name: opts.loopName } : {}),
+      },
+    });
+
+    try {
+      await uploadToDriveResumable(init.upload_url, file, {
+        chunkSize: init.chunk_size,
+        onProgress: opts?.onProgress,
+        signal: opts?.signal,
+      });
+
+      const { data: completed } = await apiClient.request<{
+        id: string;
+        filename: string;
+        size: number;
+        mime_type: string;
+      }>('core', `/public/files/uploads/${init.upload_id}/complete`, {
+        method: 'POST',
+        requiresAuth: true,
+        ...(opts?.replaceFileId ? { body: { replace_file_id: opts.replaceFileId } } : {}),
+      });
+      return completed;
+    } catch (err) {
+      await apiClient
+        .request('core', `/public/files/uploads/${init.upload_id}`, {
+          method: 'DELETE',
+          requiresAuth: true,
+        })
+        .catch(() => {});
+      throw err;
+    }
+  },
+
+  /** POST /public/files/{id}/access — habilita acceso temporal bajo demanda en Google Drive. */
+  async requestSupportFileAccess(fileId: string): Promise<{
+    storage_provider: 'google_drive' | 'local';
+    view_url: string;
+    download_url: string;
+    filename: string;
+    mime_type: string;
+    size: number;
+    expires_at?: string | null;
+  }> {
+    const { data } = await apiClient.request<{
+      storage_provider: 'google_drive' | 'local';
+      view_url: string;
+      download_url: string;
+      filename: string;
+      mime_type: string;
+      size: number;
+      expires_at?: string | null;
+    }>('core', `/public/files/${fileId}/access`, {
+      method: 'POST',
+      requiresAuth: true,
     });
     return data;
   },
 
-  /** GET /public/files/{id} — descarga un soporte. */
+  /** Abre o descarga un soporte: Drive en nueva pestaña o Blob si es registro legado local. */
+  async openSupportFile(
+    fileId: string,
+    filename?: string,
+    mode: 'view' | 'download' = 'view'
+  ): Promise<void> {
+    const access = await this.requestSupportFileAccess(fileId);
+    if (access.storage_provider === 'google_drive') {
+      const targetUrl = mode === 'download' ? access.download_url : access.view_url;
+      window.open(targetUrl, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    const blob = await this.downloadSupportFile(fileId);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename || access.filename || 'soporte';
+    a.click();
+    URL.revokeObjectURL(url);
+  },
+
+  /** GET /public/files/{id} — descarga legada de un soporte almacenado en disco local. */
   async downloadSupportFile(fileId: string): Promise<Blob> {
     const { data } = await apiClient.request<Blob>('core', `/public/files/${fileId}`, {
       method: 'GET',

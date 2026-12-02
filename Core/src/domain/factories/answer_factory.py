@@ -62,7 +62,10 @@ class AnswerFactory:
                 choice_texts=choice_texts,
             )
         if isinstance(data, FileAnswerIn):
-            return AnswerFile(field_id=data.field_id, value_id=data.value)
+            first = data.value[0] if isinstance(data.value, list) and data.value else (
+                None if isinstance(data.value, list) else data.value
+            )
+            return AnswerFile(field_id=data.field_id, value_id=first)
         if isinstance(data, CardEntryAnswerIn):
             return AnswerCardEntry(
                 field_id=data.field_id,
@@ -72,3 +75,12 @@ class AnswerFactory:
                 card_index=data.card_index,
             )
         raise ValueError(f"Unknown answer item: {type(data).__name__}")
+
+    @staticmethod
+    def create_answers(data) -> list[Answer]:
+        """Builds one or more `Answer` ORM entities (e.g., multi-file fields)."""
+        if isinstance(data, FileAnswerIn):
+            raw = data.value if isinstance(data.value, list) else ([data.value] if data.value else [])
+            unique_ids = list(dict.fromkeys(raw))
+            return [AnswerFile(field_id=data.field_id, value_id=fid) for fid in unique_ids]
+        return [AnswerFactory.create_answer(data)]

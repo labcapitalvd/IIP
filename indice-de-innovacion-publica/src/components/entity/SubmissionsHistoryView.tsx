@@ -16,6 +16,24 @@ import {
   Award,
 } from 'lucide-react';
 import { EntitySubmission } from '../../types';
+import { FileAccessActions } from '../common/FileAccessActions';
+
+function formatAnswerFallback(val: unknown): string {
+  if (val === null || val === undefined) return '—';
+  if (typeof val === 'boolean') return val ? 'Sí' : 'No';
+  if (Array.isArray(val)) return val.map(formatAnswerFallback).join(', ');
+  if (typeof val === 'object') {
+    const obj = val as Record<string, unknown>;
+    if (typeof obj.filename === 'string') return obj.filename;
+    if (typeof obj.other_text === 'string' && obj.choice_id != null) {
+      return obj.other_text.trim() ? `${String(obj.choice_id)}: ${obj.other_text}` : String(obj.choice_id);
+    }
+    if (Array.isArray(obj.choice_ids)) {
+      return obj.choice_ids.map(String).join(', ');
+    }
+  }
+  return String(val);
+}
 
 interface SubmissionsHistoryViewProps {
   onBack: () => void;
@@ -222,12 +240,30 @@ export const SubmissionsHistoryView: React.FC<SubmissionsHistoryViewProps> = ({
                                 </span>
                               </div>
                               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-600 pt-1">
-                                {Object.entries(entry.answers).map(([fieldKey, val]) => (
-                                  <div key={fieldKey} className="bg-white p-2 rounded-lg border border-slate-100">
-                                    <span className="text-[10px] text-slate-400 block">{selectedSub.field_labels?.[fieldKey] ?? fieldKey}</span>
-                                    <span className="font-medium text-slate-800">{entry.display?.[fieldKey] ?? String(val)}</span>
-                                  </div>
-                                ))}
+                                {Object.entries(entry.answers).map(([fieldKey, val]) => {
+                                  const fileList = Array.isArray(val)
+                                    ? val.filter((x) => x && typeof x === 'object' && 'id' in x && x.id)
+                                    : val && typeof val === 'object' && 'id' in (val as any) && (val as any).id
+                                      ? [val as any]
+                                      : [];
+                                  return (
+                                    <div key={fieldKey} className="bg-white p-2 rounded-lg border border-slate-100">
+                                      <span className="text-[10px] text-slate-400 block">{selectedSub.field_labels?.[fieldKey] ?? fieldKey}</span>
+                                      {fileList.length > 0 ? (
+                                        <div className="space-y-1 mt-0.5">
+                                          {fileList.map((fi: any) => (
+                                            <div key={String(fi.id)} className="flex flex-wrap items-center justify-between gap-2">
+                                              <span className="font-medium text-slate-800 truncate">{fi.filename || entry.display?.[fieldKey] || 'Soporte adjunto'}</span>
+                                              <FileAccessActions fileId={String(fi.id)} filename={fi.filename || entry.display?.[fieldKey]} compact />
+                                            </div>
+                                          ))}
+                                        </div>
+                                      ) : (
+                                        <span className="font-medium text-slate-800">{entry.display?.[fieldKey] ?? formatAnswerFallback(val)}</span>
+                                      )}
+                                    </div>
+                                  );
+                                })}
                               </div>
                             </div>
                           ))
@@ -243,14 +279,32 @@ export const SubmissionsHistoryView: React.FC<SubmissionsHistoryViewProps> = ({
                       Respuestas a Indicadores Técnicos
                     </h4>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      {Object.entries(selectedSub.raw_answers).map(([fKey, val]) => (
-                        <div key={fKey} className="p-3 bg-slate-50/80 rounded-xl border border-slate-100 text-xs">
-                          <span className="text-[10px] text-slate-400 block truncate">{selectedSub.field_labels?.[fKey] ?? fKey}</span>
-                          <span className="font-semibold text-slate-800 mt-0.5 block">
-                            {selectedSub.display_values?.[fKey] ?? (typeof val === 'boolean' ? (val ? 'Sí' : 'No') : String(val))}
-                          </span>
-                        </div>
-                      ))}
+                      {Object.entries(selectedSub.raw_answers).map(([fKey, val]) => {
+                        const fileList = Array.isArray(val)
+                          ? val.filter((x) => x && typeof x === 'object' && 'id' in x && x.id)
+                          : val && typeof val === 'object' && 'id' in (val as any) && (val as any).id
+                            ? [val as any]
+                            : [];
+                        return (
+                          <div key={fKey} className="p-3 bg-slate-50/80 rounded-xl border border-slate-100 text-xs">
+                            <span className="text-[10px] text-slate-400 block truncate">{selectedSub.field_labels?.[fKey] ?? fKey}</span>
+                            {fileList.length > 0 ? (
+                              <div className="space-y-1 mt-0.5">
+                                {fileList.map((fi: any) => (
+                                  <div key={String(fi.id)} className="flex flex-wrap items-center justify-between gap-2">
+                                    <span className="font-semibold text-slate-800 truncate">{fi.filename || selectedSub.display_values?.[fKey] || 'Soporte adjunto'}</span>
+                                    <FileAccessActions fileId={String(fi.id)} filename={fi.filename || selectedSub.display_values?.[fKey]} compact />
+                                  </div>
+                                ))}
+                              </div>
+                            ) : (
+                              <span className="font-semibold text-slate-800 mt-0.5 block">
+                                {selectedSub.display_values?.[fKey] ?? formatAnswerFallback(val)}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 </div>

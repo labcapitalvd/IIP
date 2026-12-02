@@ -10,7 +10,8 @@ from .hashing import hash_string, hash_password, hash_token
 from .hashing import verify_string, verify_password, verify_token
 from .texts import sanitize_text, sanitize_email, format_list, format_banner
 from .tokens import AccessContext, SessionContext
-from .tokens import generate_token, decode_token, get_claims
+from .tokens import generate_token, decode_token, decode_token_allow_expired, get_claims
+from .internal_auth import sign_internal_request, verify_internal_request
 from .logger import configure_logging, getLogger
 
 from .seeding import (
@@ -49,7 +50,10 @@ __all__ = [
     "SessionContext",
     "generate_token",
     "decode_token",
+    "decode_token_allow_expired",
     "get_claims",
+    "sign_internal_request",
+    "verify_internal_request",
     "configure_logging",
     "getLogger",
     # Assertions

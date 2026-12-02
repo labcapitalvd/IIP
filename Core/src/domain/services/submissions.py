@@ -10,9 +10,11 @@ from shared.models import (
     Field,
     FieldChoice,
     FieldGroup,
+    FieldRule,
     FieldType,
     File,
     Question,
+    RuleType,
     Section,
     Submission,
 )
@@ -58,7 +60,14 @@ class SubmissionService:
         if not status:
             raise ValueError(f"Submission status '{status_code}' not found in database.")
 
-        await self._validate(uow, form_id, items, as_draft=as_draft)
+        await self._validate(
+            uow,
+            form_id,
+            items,
+            actor_id=actor_link.actor_id,
+            user_id=user_id,
+            as_draft=as_draft,
+        )
 
         # Un borrador previo se reemplaza; un envío definitivo no se puede pisar.
         for previous, previous_code in await uow.submissions.list_for_actor_form(
@@ -84,21 +93,24 @@ class SubmissionService:
         # Las tarjetas hijas se insertan después de su padre (FK parent_entry_id).
         created: dict[str, AnswerCardEntry] = {}
         for item in self._parents_first(items):
-            answer = AnswerFactory.create_answer(item)
-            answer.submission = submission
-            submission.answers.append(answer)
-
             if isinstance(item, CardEntryAnswerIn):
+                answer = AnswerFactory.create_answer(item)
+                answer.submission = submission
+                submission.answers.append(answer)
                 answer.id = uuid4()
                 if item.ref:
                     created[item.ref] = answer  # type: ignore[assignment]
                 if item.parent_ref:
                     answer.parent_entry_id = created[item.parent_ref].id  # type: ignore[attr-defined]
                 for child_item in item.answers:
-                    child = AnswerFactory.create_answer(child_item)
-                    child.submission = submission
-                    child.card_entry = answer  # type: ignore[assignment]
-                    submission.answers.append(child)
+                    for child in AnswerFactory.create_answers(child_item):
+                        child.submission = submission
+                        child.card_entry = answer  # type: ignore[assignment]
+                        submission.answers.append(child)
+            else:
+                for answer in AnswerFactory.create_answers(item):
+                    answer.submission = submission
+                    submission.answers.append(answer)
         return submission
 
     @staticmethod
@@ -125,6 +137,9 @@ class SubmissionService:
         uow: SubmissionUoW,
         form_id: UUID,
         items: list[SubmissionItemIn],
+        *,
+        actor_id: UUID,
+        user_id: UUID,
         as_draft: bool = False,
     ) -> None:
         """Todos los ids deben existir y pertenecer al formulario; el tipo debe coincidir."""
@@ -160,7 +175,8 @@ class SubmissionService:
             )
 
         choice_ids: set[UUID] = set()
-        file_ids: set[UUID] = set()
+        file_refs: list[tuple[UUID, UUID]] = []
+        file_counts: list[tuple[UUID, int]] = []
         for it in flat:
             if isinstance(it, CardEntryAnswerIn):
                 continue
@@ -179,7 +195,12 @@ class SubmissionService:
             elif it.type == "multi_choice":
                 choice_ids.update(it.value)
             elif it.type == "file" and it.value is not None:
-                file_ids.add(it.value)
+                raw_ids = it.value if isinstance(it.value, list) else [it.value]
+                unique_file_ids = list(dict.fromkeys(raw_ids))
+                if unique_file_ids:
+                    file_counts.append((it.field_id, len(unique_file_ids)))
+                    for fid in unique_file_ids:
+                        file_refs.append((fid, it.field_id))
 
         for it in flat:
             if isinstance(it, CardEntryAnswerIn):
@@ -255,12 +276,53 @@ class SubmissionService:
                                         f"Choice '{choice.label}' requires specifying text."
                                     )
 
-        if file_ids:
-            found = set(
-                (await session.execute(select(File.id).where(File.id.in_(file_ids)))).scalars()
-            )
-            if file_ids - found:
-                raise SubmissionInvalidError("A referenced file does not exist.")
+        if file_counts:
+            file_field_ids = {fid for fid, _ in file_counts}
+            max_files_rows = (
+                await session.execute(
+                    select(FieldRule.field_id, FieldRule.rule_value)
+                    .join(RuleType, RuleType.id == FieldRule.rule_type_id)
+                    .where(
+                        FieldRule.field_id.in_(file_field_ids),
+                        RuleType.code == "max_files",
+                    )
+                )
+            ).all()
+            max_files_map = {
+                fid: int(val)
+                for fid, val in max_files_rows
+                if val and val.isdigit() and int(val) >= 1
+            }
+            for field_id, count in file_counts:
+                limit = max_files_map.get(field_id, 1)
+                if count > limit:
+                    raise SubmissionInvalidError(
+                        f"Field {field_id} allows at most {limit} file(s), got {count}."
+                    )
+
+        if file_refs:
+            ref_ids = {fid for fid, _ in file_refs}
+            loaded_files = (
+                await session.execute(select(File).where(File.id.in_(ref_ids)))
+            ).scalars().all()
+            file_map = {f.id: f for f in loaded_files}
+            for fid, expected_field_id in file_refs:
+                f_row = file_map.get(fid)
+                if f_row is None:
+                    raise SubmissionInvalidError("A referenced file does not exist.")
+                if f_row.actor_id is not None:
+                    if f_row.actor_id != actor_id:
+                        raise SubmissionInvalidError(
+                            "A referenced file does not belong to this entity."
+                        )
+                elif f_row.uploaded_by_user_id != user_id:
+                    raise SubmissionInvalidError(
+                        "A referenced file does not belong to this entity."
+                    )
+                if f_row.field_id is not None and f_row.field_id != expected_field_id:
+                    raise SubmissionInvalidError(
+                        "A referenced file does not belong to this field."
+                    )
 
         await self._validate_links(uow, form_id, items)
 

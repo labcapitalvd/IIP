@@ -4,6 +4,8 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
+from uuid_utils import uuid7
+
 from domain import PermissionCompiler, TokenDomainService, UserDomainService
 from domain import (
     ActorNotFoundError,
@@ -21,7 +23,7 @@ from shared.enums import SystemRolesEnum
 from shared.models import RefreshSession, User, UserActorLink, UserDetails, UserSystemRoleLink
 from shared.utils.hashing import hash_token, verify_token
 from shared.utils.logger import getLogger
-from shared.utils.tokens import decode_token, generate_token
+from shared.utils.tokens import decode_token, decode_token_allow_expired, generate_token
 
 from infrastructure.uow import AuthUoW
 from schemas.auth import (
@@ -215,6 +217,11 @@ class AuthAppService:
                 raise UserNotFound()
             if data.is_active is not None:
                 user.is_active = data.is_active
+                if data.is_active is False:
+                    jtis = await uow.tokens.deactivate_by_user_id(user_id)
+                    for j in jtis:
+                        uow.invalidate_session_cache(jti=str(j))
+                    uow.revoke_drive_user(user_id)
             if data.contact_person is not None or data.phone is not None:
                 if user.details is None:
                     if not data.contact_person:
@@ -236,6 +243,10 @@ class AuthAppService:
             user = await uow.users.get_by_id(id=user_id)
             if not user:
                 raise UserNotFound()
+            jtis = await uow.tokens.deactivate_by_user_id(user_id)
+            for j in jtis:
+                uow.invalidate_session_cache(jti=str(j))
+            uow.revoke_drive_user(user_id)
             await uow.users.delete(user)
 
     async def login(self, username: str, password: str) -> tuple[str, str]:
@@ -245,8 +256,12 @@ class AuthAppService:
                 user = await uow.users.get_by_email(username.lower())
             user = UserDomainService.verify_credentials(user=user, password=password)
 
+            session_id = UUID(bytes=uuid7().bytes)
             return await self._issue_tokens_internal(
-                user_id=user.id, username=user.username, uow=uow
+                user_id=user.id,
+                username=user.username,
+                uow=uow,
+                session_id=session_id,
             )
 
     async def reauth(self, client_refresh_token: str) -> tuple[str, str]:
@@ -262,21 +277,66 @@ class AuthAppService:
                 user_id=db_token.user_id,
                 username=decoded["username"],
                 uow=uow,
+                session_id=db_token.session_id,
             )
 
-    async def logout(self, client_refresh_token: str) -> None:
+    @staticmethod
+    def _extract_session_id_for_logout(
+        client_refresh_token: str | None, access_token: str | None
+    ) -> UUID | None:
+        if client_refresh_token:
+            try:
+                dec = decode_token_allow_expired(
+                    token=client_refresh_token, expected_type="refresh"
+                )
+                raw_sid = dec.claims.get("sid") or dec.claims.get("jti")
+                if raw_sid:
+                    return UUID(str(raw_sid))
+            except Exception as exc:
+                logger.warning("Could not decode refresh token during logout: %s", exc)
+
+        if access_token:
+            raw = access_token.strip()
+            if raw.lower().startswith("bearer "):
+                raw = raw[7:].strip()
+            if raw:
+                try:
+                    dec = decode_token_allow_expired(
+                        token=raw, expected_type="access"
+                    )
+                    raw_sid = dec.claims.get("sid")
+                    if raw_sid:
+                        return UUID(str(raw_sid))
+                except Exception as exc:
+                    logger.warning("Could not decode access token during logout: %s", exc)
+
+        return None
+
+    async def logout(
+        self, client_refresh_token: str | None, access_token: str | None = None
+    ) -> None:
+        session_id = self._extract_session_id_for_logout(
+            client_refresh_token=client_refresh_token,
+            access_token=access_token,
+        )
+        if session_id is None:
+            return
+
         async with AuthUoW() as uow:
-            await self._verify_and_deactivate_session(
-                client_refresh_token=client_refresh_token,
-                uow=uow,
-                ignore_missing=True,
-            )
+            jtis = await uow.tokens.deactivate_by_session_id(session_id)
+            for j in jtis:
+                uow.invalidate_session_cache(jti=str(j))
+            uow.revoke_drive_session(session_id)
 
     async def delete_account(self, username: str, password: str) -> User:
         async with AuthUoW() as uow:
             user = await uow.users.get_by_username(username)
             user = UserDomainService.verify_credentials(user=user, password=password)
 
+            jtis = await uow.tokens.deactivate_by_user_id(user.id)
+            for j in jtis:
+                uow.invalidate_session_cache(jti=str(j))
+            uow.revoke_drive_user(user.id)
             await uow.users.delete(user)
             return user
 
@@ -321,14 +381,24 @@ class AuthAppService:
         return db_token, decoded
 
     async def _issue_tokens_internal(
-        self, user_id: UUID, username: str, uow: AuthUoW
+        self,
+        user_id: UUID,
+        username: str,
+        uow: AuthUoW,
+        session_id: UUID,
     ) -> tuple[str, str]:
         """Generates JWTs, persists session tracking model, and schedules cache sync."""
         client_access_token, _, _ = generate_token(
-            user_id=user_id, username=username, token_type="access"
+            user_id=user_id,
+            username=username,
+            token_type="access",
+            session_id=session_id,
         )
         client_refresh_token, expr, jti = generate_token(
-            user_id=user_id, username=username, token_type="refresh"
+            user_id=user_id,
+            username=username,
+            token_type="refresh",
+            session_id=session_id,
         )
         assert jti is not None, "Refresh token must have a JTI"
 
@@ -340,6 +410,7 @@ class AuthAppService:
 
         db_token = RefreshSession(
             jti=parsed_jti,
+            session_id=session_id,
             user_id=user_id,
             refresh_hash=hash_token(token=client_refresh_token),
             is_active=True,

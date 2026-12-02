@@ -1,7 +1,7 @@
 from typing import Sequence
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Path, status
+from fastapi import APIRouter, Depends, Path, Request, status
 
 from application import AuthAppService
 from schemas.auth import (
@@ -124,11 +124,15 @@ async def refresh_token(
     operation_id="logout_user",
 )
 async def logout(
+    request: Request,
     ctx: SessionContext = Depends(),
-    service: AuthAppService = Depends(get_auth_service)
+    service: AuthAppService = Depends(get_auth_service),
 ):
     """Function for logging out"""
-    await service.logout(client_refresh_token=ctx.refresh_token)
+    await service.logout(
+        client_refresh_token=ctx.optional_refresh_token,
+        access_token=request.headers.get("Authorization"),
+    )
     ctx.unset_refresh_cookie()
     return ResponseMessageSchema(message="ok")
 

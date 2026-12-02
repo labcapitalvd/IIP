@@ -10,6 +10,39 @@ export const DEFAULT_CONFIG: ApiConfig = {
   saveTokensInStorage: true,
 };
 
+const SENSITIVE_KEYS = new Set([
+  'password',
+  'upload_url',
+  'refresh_token',
+  'access_token',
+]);
+const SENSITIVE_HEADER_KEYS = new Set([
+  'authorization',
+  'x-refresh-token',
+  'cookie',
+]);
+
+function redactObject(value: unknown, depth = 0): unknown {
+  if (value == null || depth > 6) return value;
+  if (Array.isArray(value)) return value.map((item) => redactObject(item, depth + 1));
+  if (typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = SENSITIVE_KEYS.has(k.toLowerCase()) ? '[REDACTED]' : redactObject(v, depth + 1);
+    }
+    return out;
+  }
+  return value;
+}
+
+function redactHeaders(headers: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) {
+    out[k] = SENSITIVE_HEADER_KEYS.has(k.toLowerCase()) ? '[REDACTED]' : v;
+  }
+  return out;
+}
+
 class ApiClient {
   private config: ApiConfig;
   private logs: HttpLog[] = [];
@@ -215,10 +248,10 @@ class ApiClient {
         timestamp: new Date().toISOString(),
         method,
         url,
-        headers,
-        body: options.body,
+        headers: redactHeaders(headers),
+        body: redactObject(options.body),
         status: res.status,
-        response: responseData instanceof Blob ? `[archivo ${responseData.size} bytes]` : responseData,
+        response: responseData instanceof Blob ? `[archivo ${responseData.size} bytes]` : redactObject(responseData),
         durationMs,
       };
       this.addLog(log);
@@ -256,10 +289,10 @@ class ApiClient {
         timestamp: new Date().toISOString(),
         method,
         url,
-        headers,
-        body: options.body,
+        headers: redactHeaders(headers),
+        body: redactObject(options.body),
         status: err.status || 0,
-        response: err.data || { error: err.message || 'Error de conexión con el backend' },
+        response: redactObject(err.data || { error: err.message || 'Error de conexión con el backend' }),
         durationMs,
       };
       this.addLog(errorLog);
