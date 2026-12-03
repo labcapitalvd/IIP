@@ -193,6 +193,7 @@ class ResponseAnswerOut(BaseSchema):
 class ResponseFileRefOut(BaseSchema):
     id: UUID
     filename: str
+    filehash: str | None = None
 
 
 class ResponseCardOut(BaseSchema):

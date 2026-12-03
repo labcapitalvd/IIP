@@ -27,6 +27,7 @@ from shared.models import (
     FileType,
     Question,
     RefreshSession,
+    RuleType,
     Submission,
     SubmissionStatusType,
     User,
@@ -94,6 +95,7 @@ def _response(row: File, file_type: FileType) -> ResponseUploadedFile:
         filename=row.filename,
         size=int(row.filesize),
         mime_type=file_type.mime_type,
+        filehash=row.filehash,
     )
 
 
@@ -233,6 +235,21 @@ class FileAppService:
                     f"El archivo supera el tamaño máximo de {limit // (1024 * 1024) or 1} MB."
                 )
 
+            norm_hash = payload.filehash.lower() if payload.filehash else None
+            if norm_hash and payload.existing_file_ids:
+                dup_id = await session.scalar(
+                    select(File.id)
+                    .where(
+                        File.id.in_(payload.existing_file_ids),
+                        File.filehash == norm_hash,
+                    )
+                    .limit(1)
+                )
+                if dup_id is not None:
+                    raise FileUploadError(
+                        "Este archivo ya fue adjuntado en este campo (contenido duplicado)."
+                    )
+
             segments, form_id = await resolve_hu04_segments(
                 session, actor, field.id, loop_name=payload.loop_name
             )
@@ -312,6 +329,7 @@ class FileAppService:
                 drive_filename=drive_filename,
                 expected_size=Decimal(payload.size),
                 expected_mime=expected_mime[:255],
+                filehash=norm_hash,
                 drive_file_id=drive_file_id,
                 drive_folder_id=folder_id,
                 drive_folder_path=full_path,
@@ -416,7 +434,7 @@ class FileAppService:
                         field_id=upload_session.field_id,
                         filename=upload_session.original_filename,
                         filepath=f"{upload_session.drive_folder_path}/{upload_session.drive_filename}",
-                        filehash=meta.get("sha256Checksum"),
+                        filehash=upload_session.filehash or meta.get("sha256Checksum"),
                         filesize=Decimal(actual_size),
                         storage_provider="google_drive",
                         drive_file_id=upload_session.drive_file_id,
@@ -518,18 +536,32 @@ class FileAppService:
             if prev is not None:
                 candidates.append(prev)
         elif is_loop is False:
-            prior_rows = (
-                await session.execute(
-                    select(File).where(
-                        File.id != new_file_id,
-                        File.field_id == field_id,
-                        (File.actor_id == actor_id)
-                        if actor_id is not None
-                        else (File.uploaded_by_user_id == user_id),
-                    )
+            raw_max_files = await session.scalar(
+                select(FieldRule.rule_value)
+                .join(RuleType, RuleType.id == FieldRule.rule_type_id)
+                .where(
+                    FieldRule.field_id == field_id,
+                    RuleType.code == "max_files",
                 )
-            ).scalars().all()
-            candidates.extend(prior_rows)
+            )
+            max_files = (
+                int(raw_max_files)
+                if raw_max_files and str(raw_max_files).isdigit() and int(raw_max_files) >= 1
+                else 1
+            )
+            if max_files == 1:
+                prior_rows = (
+                    await session.execute(
+                        select(File).where(
+                            File.id != new_file_id,
+                            File.field_id == field_id,
+                            (File.actor_id == actor_id)
+                            if actor_id is not None
+                            else (File.uploaded_by_user_id == user_id),
+                        )
+                    )
+                ).scalars().all()
+                candidates.extend(prior_rows)
 
         deleted_drive_ids: list[str] = []
         for old_file in candidates:

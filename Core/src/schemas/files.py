@@ -60,6 +60,7 @@ class ResponseUploadedFile(UuidSchema):
     filename: str
     size: int = Field(..., description="Tamaño en bytes")
     mime_type: str
+    filehash: str | None = None
 
 
 class RequestInitDriveUpload(BaseModel):
@@ -70,6 +71,10 @@ class RequestInitDriveUpload(BaseModel):
     mime_type: str = Field(default="application/octet-stream", min_length=1, max_length=255)
     size: int = Field(..., gt=0, description="Tamaño exacto del archivo en bytes")
     loop_name: str | None = Field(default=None, max_length=255)
+    filehash: str | None = Field(
+        default=None, min_length=64, max_length=64, pattern=r"^[a-fA-F0-9]{64}$"
+    )
+    existing_file_ids: list[UUID] | None = Field(default=None, max_length=50)
 
 
 class RequestCompleteDriveUpload(BaseModel):

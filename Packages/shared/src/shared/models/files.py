@@ -186,6 +186,7 @@ class DriveUploadSession(Base):
     drive_filename: Mapped[str] = column_short_text(length=255)
     expected_size: Mapped[Decimal] = column_decimal(precision=15, scale=0)
     expected_mime: Mapped[str] = column_short_text(length=255)
+    filehash: Mapped[str | None] = column_short_text(length=64, nullable=True)
     drive_file_id: Mapped[str] = column_short_text(length=128, unique=True)
     drive_folder_id: Mapped[str] = column_short_text(length=128)
     drive_folder_path: Mapped[str] = column_long_text()

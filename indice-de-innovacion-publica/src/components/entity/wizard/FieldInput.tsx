@@ -3,6 +3,7 @@ import { useDropzone, type Accept, type FileRejection } from 'react-dropzone';
 import { AlertCircle, Loader2, Paperclip, UploadCloud, X } from 'lucide-react';
 import { FileTypeInfo, FormField } from '../../../types';
 import { coreService } from '../../../services/coreService';
+import { computeFileSha256 } from '../../../services/driveUpload';
 import { unpackMultiChoice, unpackSingleChoice } from '../../../utils/formTree';
 import { FileAccessActions } from '../../common/FileAccessActions';
 
@@ -58,13 +59,19 @@ interface UploadedFileRef {
   id: string;
   filename: string;
   size?: number;
+  filehash?: string;
 }
 
 const toFileList = (v: any): UploadedFileRef[] => {
   const arr = Array.isArray(v) ? v : v != null ? [v] : [];
   return arr
     .filter((item) => typeof item === 'object' && item !== null && Boolean(item.id))
-    .map((item) => ({ id: String(item.id), filename: String(item.filename || 'Soporte adjunto'), size: item.size }));
+    .map((item) => ({
+      id: String(item.id),
+      filename: String(item.filename || 'Soporte adjunto'),
+      size: item.size,
+      filehash: item.filehash ? String(item.filehash) : undefined,
+    }));
 };
 
 /** Carga de uno o varios soportes directo a Google Drive mediante react-dropzone + progreso resumible. */
@@ -135,6 +142,12 @@ const FileControl: React.FC<{
         setLocalError(`Máximo ${maxFiles} archivo(s) permitidos en este campo.`);
         return;
       }
+      const prepared: Array<{ file: File; hash: string | null }> = [];
+      const existingHashes = new Set(
+        filesRef.current.map((f) => f.filehash?.toLowerCase()).filter(Boolean) as string[]
+      );
+      const batchHashes = new Set<string>();
+
       for (const file of batch) {
         if (file.size <= 0) {
           setLocalError(`El archivo «${file.name}» está vacío.`);
@@ -144,6 +157,15 @@ const FileControl: React.FC<{
           setLocalError(`«${file.name}» supera el tamaño máximo de ${formatBytes(field.max_file_size)}.`);
           return;
         }
+        const hash = await computeFileSha256(file);
+        if (maxFiles > 1 && hash) {
+          if (existingHashes.has(hash) || batchHashes.has(hash)) {
+            setLocalError(`«${file.name}» ya fue adjuntado en este campo (contenido duplicado).`);
+            return;
+          }
+          batchHashes.add(hash);
+        }
+        prepared.push({ file, hash });
       }
 
       const controller = new AbortController();
@@ -153,15 +175,22 @@ const FileControl: React.FC<{
 
       try {
         let current = [...filesRef.current];
-        for (const file of batch) {
+        for (const { file, hash } of prepared) {
           setProgress(0);
           const up = await coreService.uploadSupportFile(field.id, file, {
             onProgress: setProgress,
             signal: controller.signal,
             replaceFileId: maxFiles === 1 && current[0]?.id ? current[0].id : undefined,
             loopName,
+            filehash: hash,
+            existingFileIds: maxFiles > 1 ? current.map((f) => f.id) : undefined,
           });
-          const ref: UploadedFileRef = { id: up.id, filename: up.filename, size: up.size };
+          const ref: UploadedFileRef = {
+            id: up.id,
+            filename: up.filename,
+            size: up.size,
+            filehash: up.filehash ?? hash ?? undefined,
+          };
           current = maxFiles === 1 ? [ref] : [...current, ref];
           filesRef.current = current;
           onChange(maxFiles === 1 ? current[0] : current);

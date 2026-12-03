@@ -6,7 +6,8 @@ import os
 import re
 import unicodedata
 from datetime import datetime, timezone
-from uuid import UUID, uuid4
+from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -67,14 +68,17 @@ def _format_root_code(code: str | None, label: str | None, fallback: str) -> str
 
 
 def make_drive_filename(original_name: str) -> str:
-    """Genera un nombre único preservando extensión para evitar colisiones en Drive."""
+    """Genera nombre `nombre_original_dd_mm_aaaa_HH_MM_SS.xxx` preservando extensión."""
     base = os.path.basename((original_name or "").replace("\x00", "")).strip()
     stem, ext = os.path.splitext(base)
-    safe_stem = sanitize_segment(stem or "soporte", max_len=150).replace(" ", "_")
+    safe_stem = re.sub(r"\s+", "_", sanitize_segment(stem or "soporte", max_len=150))
     safe_ext = re.sub(r"[^a-zA-Z0-9.]", "", ext.lower())[:16]
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-    short_id = uuid4().hex[:8]
-    return f"{stamp}_{short_id}_{safe_stem}{safe_ext}"
+    try:
+        now_local = datetime.now(ZoneInfo("America/Bogota"))
+    except Exception:
+        now_local = datetime.now(timezone.utc)
+    stamp = now_local.strftime("%d_%m_%Y_%H_%M_%S")
+    return f"{safe_stem}_{stamp}{safe_ext}"
 
 
 async def resolve_hu04_segments(

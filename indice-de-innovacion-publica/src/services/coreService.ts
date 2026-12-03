@@ -45,14 +45,18 @@ interface AnswerApi {
   display: string;
   other_text?: string | null;
   other_texts?: Record<string, string> | null;
-  files?: Array<{ id: string; filename: string }> | null;
+  files?: Array<{ id: string; filename: string; filehash?: string | null }> | null;
 }
 
 const rawAnswerValue = (a: AnswerApi): any => {
-  // Soportes: uno o varios archivos ({ id, filename }).
+  // Soportes: uno o varios archivos ({ id, filename, filehash }).
   if (a.type === 'file') {
     if (a.files && a.files.length > 0) {
-      const mapped = a.files.map((f) => ({ id: String(f.id), filename: f.filename }));
+      const mapped = a.files.map((f) => ({
+        id: String(f.id),
+        filename: f.filename,
+        ...(f.filehash ? { filehash: f.filehash } : {}),
+      }));
       return mapped.length === 1 ? mapped[0] : mapped;
     }
     return a.value ? { id: String(a.value), filename: a.display } : undefined;
@@ -511,8 +515,15 @@ export const coreService = {
   async uploadSupportFile(
     fieldId: string,
     file: File,
-    opts?: { onProgress?: (percent: number) => void; signal?: AbortSignal; replaceFileId?: string; loopName?: string }
-  ): Promise<{ id: string; filename: string; size: number; mime_type?: string }> {
+    opts?: {
+      onProgress?: (percent: number) => void;
+      signal?: AbortSignal;
+      replaceFileId?: string;
+      loopName?: string;
+      filehash?: string | null;
+      existingFileIds?: string[];
+    }
+  ): Promise<{ id: string; filename: string; size: number; mime_type?: string; filehash?: string | null }> {
     const { data: init } = await apiClient.request<{
       upload_id: string;
       upload_url: string;
@@ -527,6 +538,8 @@ export const coreService = {
         mime_type: file.type || 'application/octet-stream',
         size: file.size,
         ...(opts?.loopName ? { loop_name: opts.loopName } : {}),
+        ...(opts?.filehash ? { filehash: opts.filehash } : {}),
+        ...(opts?.existingFileIds?.length ? { existing_file_ids: opts.existingFileIds } : {}),
       },
     });
 
@@ -542,6 +555,7 @@ export const coreService = {
         filename: string;
         size: number;
         mime_type: string;
+        filehash?: string | null;
       }>('core', `/public/files/uploads/${init.upload_id}/complete`, {
         method: 'POST',
         requiresAuth: true,

@@ -177,6 +177,7 @@ class SubmissionService:
         choice_ids: set[UUID] = set()
         file_refs: list[tuple[UUID, UUID]] = []
         file_counts: list[tuple[UUID, int]] = []
+        multi_file_groups: list[list[UUID]] = []
         for it in flat:
             if isinstance(it, CardEntryAnswerIn):
                 continue
@@ -199,6 +200,8 @@ class SubmissionService:
                 unique_file_ids = list(dict.fromkeys(raw_ids))
                 if unique_file_ids:
                     file_counts.append((it.field_id, len(unique_file_ids)))
+                    if len(unique_file_ids) > 1:
+                        multi_file_groups.append(unique_file_ids)
                     for fid in unique_file_ids:
                         file_refs.append((fid, it.field_id))
 
@@ -323,6 +326,19 @@ class SubmissionService:
                     raise SubmissionInvalidError(
                         "A referenced file does not belong to this field."
                     )
+
+            for group_ids in multi_file_groups:
+                seen_hashes: set[str] = set()
+                for fid in group_ids:
+                    f_row = file_map.get(fid)
+                    fhash = (getattr(f_row, "filehash", None) or "").strip().lower()
+                    if not fhash:
+                        continue
+                    if fhash in seen_hashes:
+                        raise SubmissionInvalidError(
+                            "No se puede adjuntar el mismo archivo más de una vez en el mismo campo."
+                        )
+                    seen_hashes.add(fhash)
 
         await self._validate_links(uow, form_id, items)
 

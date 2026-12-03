@@ -132,8 +132,10 @@ class TestDriveHierarchy(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sanitize_segment(' Entidad / A: "Test"?  '), "Entidad A Test")
         self.assertEqual(sanitize_segment("   ...   "), "Sin nombre")
         fname = make_drive_filename("Mi Soporte Final (2027).PDF")
-        self.assertTrue(fname.endswith(".pdf"))
-        self.assertIn("Mi_Soporte_Final_(2027)", fname)
+        self.assertRegex(
+            fname,
+            r"^Mi_Soporte_Final_\(2027\)_\d{2}_\d{2}_\d{4}_\d{2}_\d{2}_\d{2}\.pdf$",
+        )
 
     async def test_resolve_hu04_segments_and_cache(self) -> None:
         form_id = uuid4()
@@ -723,6 +725,111 @@ class TestFileAppServiceAndSweeper(unittest.IsolatedAsyncioTestCase):
         client.clear_runtime_config()
         self.assertIsNone(client._runtime_creds)
         self.assertIsNone(client._runtime_root_folder_id)
+
+    async def test_cleanup_replaced_files_preserves_multi_file_field(self) -> None:
+        svc = FileAppService(drive=MagicMock())
+        session = MagicMock()
+        # 1) is_loop = False, 2) max_files = "2" -> no debe consultar ni borrar archivos previos.
+        session.scalar = AsyncMock(side_effect=[False, "2"])
+        session.execute = AsyncMock()
+
+        deleted = await svc._cleanup_replaced_files(
+            session=session,
+            user_id=uuid4(),
+            actor_id=uuid4(),
+            field_id=uuid4(),
+            new_file_id=uuid4(),
+            replace_file_id=None,
+            now=datetime.now(timezone.utc),
+        )
+        self.assertEqual(deleted, [])
+        session.execute.assert_not_called()
+
+    async def test_duplicate_filehash_blocked_in_same_multi_file_field(self) -> None:
+        form_id, f1_field, f2_field, q_id, ct_id = uuid4(), uuid4(), uuid4(), uuid4(), uuid4()
+        actor_id, user_id = uuid4(), uuid4()
+        file_a, file_b = uuid4(), uuid4()
+        same_hash = "a" * 64
+
+        # 1) Mismo hash dentro del mismo campo multi-archivo -> rechazado.
+        session = MagicMock()
+        session.execute = AsyncMock(
+            side_effect=[
+                _FakeResult([(f1_field, "file", q_id, ct_id)]),
+                _FakeResult([(f1_field, "2")]),
+                _FakeResult(
+                    [
+                        SimpleNamespace(
+                            id=file_a,
+                            actor_id=actor_id,
+                            uploaded_by_user_id=user_id,
+                            field_id=f1_field,
+                            filehash=same_hash,
+                        ),
+                        SimpleNamespace(
+                            id=file_b,
+                            actor_id=actor_id,
+                            uploaded_by_user_id=user_id,
+                            field_id=f1_field,
+                            filehash=same_hash,
+                        ),
+                    ]
+                ),
+            ]
+        )
+        sub_svc = SubmissionService()
+        with self.assertRaises(SubmissionInvalidError):
+            await sub_svc._validate(
+                SimpleNamespace(session=session),
+                form_id,
+                [FileAnswerIn(type="file", field_id=f1_field, value=[file_a, file_b])],
+                actor_id=actor_id,
+                user_id=user_id,
+                as_draft=True,
+            )
+
+        # 2) Mismo hash en dos campos distintos -> permitido.
+        session2 = MagicMock()
+        session2.execute = AsyncMock(
+            side_effect=[
+                _FakeResult(
+                    [
+                        (f1_field, "file", q_id, ct_id),
+                        (f2_field, "file", q_id, ct_id),
+                    ]
+                ),
+                _FakeResult([(f1_field, "1"), (f2_field, "1")]),
+                _FakeResult(
+                    [
+                        SimpleNamespace(
+                            id=file_a,
+                            actor_id=actor_id,
+                            uploaded_by_user_id=user_id,
+                            field_id=f1_field,
+                            filehash=same_hash,
+                        ),
+                        SimpleNamespace(
+                            id=file_b,
+                            actor_id=actor_id,
+                            uploaded_by_user_id=user_id,
+                            field_id=f2_field,
+                            filehash=same_hash,
+                        ),
+                    ]
+                ),
+            ]
+        )
+        await sub_svc._validate(
+            SimpleNamespace(session=session2),
+            form_id,
+            [
+                FileAnswerIn(type="file", field_id=f1_field, value=file_a),
+                FileAnswerIn(type="file", field_id=f2_field, value=file_b),
+            ],
+            actor_id=actor_id,
+            user_id=user_id,
+            as_draft=True,
+        )
 
 
 if __name__ == "__main__":

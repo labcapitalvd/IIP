@@ -14,6 +14,17 @@ export interface DriveUploadOptions {
   signal?: AbortSignal;
 }
 
+/** Calcula el hash SHA-256 hexadecimal (64 caracteres) de un File en el navegador. */
+export async function computeFileSha256(file: File): Promise<string | null> {
+  const subtle = typeof window !== 'undefined' ? window.crypto?.subtle : undefined;
+  if (!subtle) return null;
+  const buf = await file.arrayBuffer();
+  const digest = await subtle.digest('SHA-256', buf);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
 function alignChunkSize(raw?: number): number {
   const base = raw && raw > 0 ? raw : DEFAULT_CHUNK_SIZE;
   const blocks = Math.max(1, Math.floor(base / GRANULARITY_BYTES));

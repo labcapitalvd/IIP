@@ -272,10 +272,10 @@ class SubmissionAppService:
             file_ids = {a.value_id for a in answers if isinstance(a, AnswerFile) and a.value_id}
             files = (
                 {
-                    fid: name
-                    for fid, name in (
+                    fid: (name, fhash)
+                    for fid, name, fhash in (
                         await session.execute(
-                            select(File.id, File.filename).where(File.id.in_(file_ids))
+                            select(File.id, File.filename, File.filehash).where(File.id.in_(file_ids))
                         )
                     ).all()
                 }
@@ -322,9 +322,10 @@ class SubmissionAppService:
                         for i in ids
                     )
                 elif isinstance(a, AnswerFile):
-                    value, display = a.value_id, files.get(a.value_id, "") if a.value_id else ""
+                    fname, fhash = files.get(a.value_id, ("", None)) if a.value_id else ("", None)
+                    value, display = a.value_id, fname
                     if a.value_id:
-                        file_refs = [ResponseFileRefOut(id=a.value_id, filename=display)]
+                        file_refs = [ResponseFileRefOut(id=a.value_id, filename=fname, filehash=fhash)]
                 elif isinstance(a, AnswerText):
                     value, display = a.value, a.value
                 else:  # pragma: no cover - tipos futuros
