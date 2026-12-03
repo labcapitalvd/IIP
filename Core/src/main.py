@@ -17,6 +17,7 @@ from shared.utils import (
 
 from application.drive_sweeper import run_drive_sweeper_loop
 from infrastructure.google_drive import drive_client, get_public_cors_origins
+from shared.db import UnitOfWork
 from routers.actors import router_actors
 from routers.actors import router_actor_segments
 from routers.submissions import router as router_submissions
@@ -75,6 +76,11 @@ else:
 @asynccontextmanager
 async def root_lifespan(app: FastAPI):
     await drive_client.start()
+    try:
+        async with UnitOfWork() as uow:
+            await drive_client.reload_from_db(uow.session)
+    except Exception as exc:
+        logger.warning(f"No se pudo cargar configuración de Drive desde BD al iniciar: {exc}")
     sweeper_task = asyncio.create_task(run_drive_sweeper_loop())
     try:
         yield

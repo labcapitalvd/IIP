@@ -432,7 +432,9 @@ const QuestionEditor: React.FC<{
       weight: question.weight,
       grading_guide: question.grading_guide,
       is_required: question.is_required,
-      depends_on: next === 'loop' ? (question.depends_on ?? (parents.length ? { question_id: parents[parents.length - 1].id, value: true } : null)) : null,
+      depends_on:
+        question.depends_on ??
+        (next === 'loop' && parents.length ? { question_id: parents[parents.length - 1].id, value: true } : null),
       source_question_id: next === 'loop' ? (question.source_question_id ?? null) : null,
     });
   };
@@ -547,56 +549,59 @@ const QuestionEditor: React.FC<{
             </div>
           )}
 
+          {(isLoop || parents.length > 0 || question.depends_on) && (
+            <div className="p-3 rounded-xl bg-white border border-amber-200 space-y-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-bold text-amber-800">
+                <CornerDownRight className="w-3.5 h-3.5" /> Condición para responder esta pregunta
+              </div>
+              {parents.length === 0 ? (
+                <p className="text-[11px] text-slate-600">
+                  Sin condición: siempre se responde. Para habilitarla según una respuesta, agregue antes una
+                  pregunta Sí/No en este indicador.
+                </p>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-700">
+                  <span>Responder solo si la pregunta</span>
+                  <select
+                    className={`${inputCls} !w-auto`}
+                    value={question.depends_on?.question_id ?? ''}
+                    onChange={(e) =>
+                      onChange({
+                        ...question,
+                        depends_on: e.target.value
+                          ? { question_id: e.target.value, value: question.depends_on?.value ?? true }
+                          : null,
+                      })
+                    }
+                  >
+                    <option value="">— ninguna (siempre se responde) —</option>
+                    {parents.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {`${p.label.slice(0, 50) || 'Sin enunciado'}`}
+                      </option>
+                    ))}
+                  </select>
+                  <span>es</span>
+                  <select
+                    className={`${inputCls} !w-auto`}
+                    disabled={!question.depends_on}
+                    value={question.depends_on?.value === false ? 'no' : 'si'}
+                    onChange={(e) =>
+                      question.depends_on &&
+                      onChange({ ...question, depends_on: { ...question.depends_on, value: e.target.value === 'si' } })
+                    }
+                  >
+                    <option value="si">Sí</option>
+                    <option value="no">No</option>
+                  </select>
+                  <span>{question.depends_on ? '; en caso contrario pasa a la siguiente pregunta.' : ''}</span>
+                </div>
+              )}
+            </div>
+          )}
+
           {isLoop && (
             <div className="space-y-3">
-              <div className="p-3 rounded-xl bg-white border border-amber-200 space-y-2">
-                <div className="flex items-center gap-1.5 text-[11px] font-bold text-amber-800">
-                  <CornerDownRight className="w-3.5 h-3.5" /> Condición para responder este bucle
-                </div>
-                {parents.length === 0 ? (
-                  <p className="text-[11px] text-slate-600">
-                    Sin condición: este bucle siempre se responde. Para habilitarlo según una respuesta, agregue antes
-                    una pregunta Sí/No en este indicador.
-                  </p>
-                ) : (
-                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-700">
-                    <span>Responder solo si la pregunta</span>
-                    <select
-                      className={`${inputCls} !w-auto`}
-                      value={question.depends_on?.question_id ?? ''}
-                      onChange={(e) =>
-                        onChange({
-                          ...question,
-                          depends_on: e.target.value
-                            ? { question_id: e.target.value, value: question.depends_on?.value ?? true }
-                            : null,
-                        })
-                      }
-                    >
-                      <option value="">— ninguna (siempre se responde) —</option>
-                      {parents.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {`${p.label.slice(0, 50) || 'Sin enunciado'}`}
-                        </option>
-                      ))}
-                    </select>
-                    <span>es</span>
-                    <select
-                      className={`${inputCls} !w-auto`}
-                      disabled={!question.depends_on}
-                      value={question.depends_on?.value === false ? 'no' : 'si'}
-                      onChange={(e) =>
-                        question.depends_on &&
-                        onChange({ ...question, depends_on: { ...question.depends_on, value: e.target.value === 'si' } })
-                      }
-                    >
-                      <option value="si">Sí</option>
-                      <option value="no">No</option>
-                    </select>
-                    <span>{question.depends_on ? '; en caso contrario pasa a la siguiente pregunta.' : ''}</span>
-                  </div>
-                )}
-              </div>
 
               <div className="p-3 rounded-xl bg-white border border-sky-200 space-y-2">
                 <div className="flex items-center gap-1.5 text-[11px] font-bold text-sky-800">

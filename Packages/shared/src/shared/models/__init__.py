@@ -15,6 +15,7 @@ from .auth import (
 from .files import (
     Attachment,
     DriveAccessGrant,
+    DriveConfig,
     DriveFolder,
     DriveUploadSession,
     File,
@@ -75,6 +76,7 @@ __all__ = [
     "DriveFolder",
     "DriveUploadSession",
     "DriveAccessGrant",
+    "DriveConfig",
     "FileType",
     "File",
     # Interactions

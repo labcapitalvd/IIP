@@ -437,12 +437,12 @@ export const findFormIssue = (form: IIPForm): FormIssue | null => {
           if ((q.grading_guide ?? '').length > 4096) return at(`${qn}: la guía de calificación es demasiado larga.`, q.id);
           const kind = kindOf(q);
           const fields = questionFields(q);
+          if (q.depends_on) {
+            const parent = qs.find((p) => p.id === q.depends_on!.question_id);
+            if (!parent || kindOf(parent) !== 'boolean' || qs.indexOf(parent) > qs.indexOf(q))
+              return at(`${qn}: la pregunta Sí/No de la que depende debe estar antes, en el mismo indicador.`, q.id);
+          }
           if (kind === 'loop') {
-            if (q.depends_on) {
-              const parent = qs.find((p) => p.id === q.depends_on!.question_id);
-              if (!parent || kindOf(parent) !== 'boolean' || qs.indexOf(parent) > qs.indexOf(q))
-                return at(`${qn}: la pregunta Sí/No de la que depende debe estar antes, en el mismo indicador.`, q.id);
-            }
             if (q.source_question_id) {
               const src = sourceOf(q);
               if (!src || kindOf(src) !== 'loop' || src.id === q.id)

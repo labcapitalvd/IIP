@@ -676,4 +676,91 @@ export const coreService = {
     });
     return data;
   },
+
+  async getDriveAdminStatus(): Promise<{
+    configured: boolean;
+    source?: 'database' | 'secret' | 'env' | null;
+    connected_email?: string | null;
+    root_folder_id?: string | null;
+    root_folder_name?: string | null;
+    allowed_origins?: string | null;
+    client_id_masked?: string | null;
+    updated_at?: string | null;
+  }> {
+    const { data } = await apiClient.request<any>('core', '/public/files/admin/drive/status', {
+      method: 'GET',
+      requiresAuth: true,
+    });
+    return data;
+  },
+
+  async startDriveAdminOAuth(body: {
+    client_id: string;
+    client_secret: string;
+    redirect_uri: string;
+    root_folder_name?: string;
+    root_folder_id?: string | null;
+    allowed_origins?: string | null;
+  }): Promise<{ auth_url: string }> {
+    const { data } = await apiClient.request<{ auth_url: string }>('core', '/public/files/admin/drive/oauth/start', {
+      method: 'POST',
+      body,
+      requiresAuth: true,
+    });
+    return data;
+  },
+
+  async completeDriveAdminOAuth(body: { code: string; state: string }) {
+    const { data } = await apiClient.request<any>('core', '/public/files/admin/drive/oauth/callback', {
+      method: 'POST',
+      body,
+      requiresAuth: true,
+    });
+    return data;
+  },
+
+  async saveDriveAdminManualConfig(body: {
+    client_id: string;
+    client_secret: string;
+    refresh_token: string;
+    root_folder_name?: string;
+    root_folder_id?: string | null;
+    allowed_origins?: string | null;
+  }) {
+    const { data } = await apiClient.request<any>('core', '/public/files/admin/drive/config', {
+      method: 'POST',
+      body,
+      requiresAuth: true,
+    });
+    return data;
+  },
+
+  async updateDriveAdminOrigins(allowed_origins: string | null) {
+    const { data } = await apiClient.request<any>('core', '/public/files/admin/drive/origins', {
+      method: 'PUT',
+      body: { allowed_origins },
+      requiresAuth: true,
+    });
+    return data;
+  },
+
+  async testDriveAdminConnection(): Promise<{
+    ok: boolean;
+    connected_email?: string | null;
+    root_folder_id?: string | null;
+    root_folder_name?: string | null;
+  }> {
+    const { data } = await apiClient.request<any>('core', '/public/files/admin/drive/test', {
+      method: 'POST',
+      requiresAuth: true,
+    });
+    return data;
+  },
+
+  async disconnectDriveAdmin(): Promise<void> {
+    await apiClient.request('core', '/public/files/admin/drive/config', {
+      method: 'DELETE',
+      requiresAuth: true,
+    });
+  },
 };

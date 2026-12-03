@@ -97,3 +97,56 @@ class ResponseFileAccess(BaseModel):
     mime_type: str
     size: int
     expires_at: datetime | None = None
+
+
+class RequestDriveOAuthStart(BaseModel):
+    """Inicia flujo OAuth2 de Google Drive desde el panel administrativo."""
+
+    client_id: str = Field(..., min_length=5, max_length=255)
+    client_secret: str = Field(..., min_length=5, max_length=255)
+    redirect_uri: str = Field(..., min_length=5, max_length=512)
+    root_folder_name: str = Field(default="IIP_2027_Soportes", min_length=1, max_length=255)
+    root_folder_id: str | None = Field(default=None, max_length=128)
+    allowed_origins: str | None = Field(default=None, max_length=2048)
+
+
+class ResponseDriveOAuthStart(BaseModel):
+    auth_url: str
+
+
+class RequestDriveOAuthCallback(BaseModel):
+    code: str = Field(..., min_length=1, max_length=2048)
+    state: str = Field(..., min_length=8, max_length=255)
+
+
+class RequestDriveManualConfig(BaseModel):
+    """Permite registrar manualmente credenciales OAuth2 (client_id, secret, refresh_token)."""
+
+    client_id: str = Field(..., min_length=5, max_length=255)
+    client_secret: str = Field(..., min_length=5, max_length=255)
+    refresh_token: str = Field(..., min_length=5, max_length=2048)
+    root_folder_name: str = Field(default="IIP_2027_Soportes", min_length=1, max_length=255)
+    root_folder_id: str | None = Field(default=None, max_length=128)
+    allowed_origins: str | None = Field(default=None, max_length=2048)
+
+
+class RequestDriveAllowedOrigins(BaseModel):
+    allowed_origins: str | None = Field(default=None, max_length=2048)
+
+
+class ResponseDriveConfigStatus(BaseModel):
+    configured: bool
+    source: Literal["database", "secret", "env"] | None = None
+    connected_email: str | None = None
+    root_folder_id: str | None = None
+    root_folder_name: str | None = None
+    allowed_origins: str | None = None
+    client_id_masked: str | None = None
+    updated_at: datetime | None = None
+
+
+class ResponseDriveTest(BaseModel):
+    ok: bool
+    connected_email: str | None = None
+    root_folder_id: str | None = None
+    root_folder_name: str | None = None

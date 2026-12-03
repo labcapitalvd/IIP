@@ -241,3 +241,26 @@ class DriveAccessGrant(Base):
     revoked_at: Mapped[datetime | None] = column_datetime(
         nullable=True, server_default=None
     )
+
+
+class DriveConfig(Base):
+    """Configuración cifrada (Fernet) de la cuenta Google Drive activa para soportes."""
+
+    __tablename__ = DriveTargetTable.DRIVE_CONFIG.table
+    __table_args__ = {"schema": DriveTargetTable.DRIVE_CONFIG.schema}
+
+    client_id_enc: Mapped[str] = column_long_text()
+    client_secret_enc: Mapped[str] = column_long_text()
+    refresh_token_enc: Mapped[str] = column_long_text()
+    root_folder_id: Mapped[str] = column_short_text(length=128)
+    root_folder_name: Mapped[str] = column_short_text(
+        length=255, default="IIP_2027_Soportes"
+    )
+    connected_email: Mapped[str | None] = column_short_text(
+        length=255, nullable=True
+    )
+    allowed_origins: Mapped[str | None] = column_long_text(nullable=True)
+    configured_by_user_id: Mapped[UUID | None] = column_fk(
+        target=f"{TargetTable.USERS.fq_name}.id", ondelete="SET NULL", nullable=True
+    )
+    updated_at: Mapped[datetime] = column_updated_at()

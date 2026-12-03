@@ -1,0 +1,5 @@
+{
+  "client_id": "REPLACE_WITH_GOOGLE_OAUTH_CLIENT_ID.apps.googleusercontent.com",
+  "client_secret": "REPLACE_WITH_GOOGLE_OAUTH_CLIENT_SECRET",
+  "refresh_token": "REPLACE_WITH_GOOGLE_OAUTH_REFRESH_TOKEN"
+}
