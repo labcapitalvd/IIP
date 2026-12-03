@@ -1,8 +1,11 @@
-import React, { useRef, useState } from 'react';
-import { AlertCircle, Download, Loader2, Paperclip, X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useDropzone, type Accept, type FileRejection } from 'react-dropzone';
+import { AlertCircle, Loader2, Paperclip, UploadCloud, X } from 'lucide-react';
 import { FileTypeInfo, FormField } from '../../../types';
 import { coreService } from '../../../services/coreService';
+import { computeFileSha256 } from '../../../services/driveUpload';
 import { unpackMultiChoice, unpackSingleChoice } from '../../../utils/formTree';
+import { FileAccessActions } from '../../common/FileAccessActions';
 
 interface FieldInputProps {
   field: FormField;
@@ -13,6 +16,8 @@ interface FieldInputProps {
   domId: string;
   /** Oculta la etiqueta cuando la pregunta ya la muestra como enunciado. */
   hideLabel?: boolean;
+  /** Nombre de la ficha si el campo pertenece a una pregunta bucle. */
+  loopName?: string;
 }
 
 const inputBase =
@@ -50,7 +55,26 @@ const loadFileTypes = () => (fileTypesPromise ??= coreService.getFileTypes().cat
 
 const formatBytes = (n: number) => (n >= 1024 * 1024 ? `${(n / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
-/** Carga de un soporte: sube el archivo al instante y guarda `{ id, filename }` como valor del campo. */
+interface UploadedFileRef {
+  id: string;
+  filename: string;
+  size?: number;
+  filehash?: string;
+}
+
+const toFileList = (v: any): UploadedFileRef[] => {
+  const arr = Array.isArray(v) ? v : v != null ? [v] : [];
+  return arr
+    .filter((item) => typeof item === 'object' && item !== null && Boolean(item.id))
+    .map((item) => ({
+      id: String(item.id),
+      filename: String(item.filename || 'Soporte adjunto'),
+      size: item.size,
+      filehash: item.filehash ? String(item.filehash) : undefined,
+    }));
+};
+
+/** Carga de uno o varios soportes directo a Google Drive mediante react-dropzone + progreso resumible. */
 const FileControl: React.FC<{
   field: FormField;
   domId: string;
@@ -58,89 +82,288 @@ const FileControl: React.FC<{
   onChange: (v: any) => void;
   borderCls: string;
   a11y: Record<string, unknown>;
-}> = ({ field, domId, value, onChange, borderCls, a11y }) => {
-  const inputRef = useRef<HTMLInputElement>(null);
+  loopName?: string;
+}> = ({ field, domId, value, onChange, borderCls, a11y, loopName }) => {
+  const abortRef = useRef<AbortController | null>(null);
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState(0);
   const [localError, setLocalError] = useState<string | null>(null);
-  const [accept, setAccept] = useState<string | undefined>();
   const [types, setTypes] = useState<FileTypeInfo[]>([]);
 
-  React.useEffect(() => {
+  const maxFiles = Math.max(1, field.max_files ?? 1);
+  const files = useMemo(() => toFileList(value), [value]);
+  const filesRef = useRef<UploadedFileRef[]>(files);
+  filesRef.current = files;
+
+  useEffect(() => {
     let alive = true;
     loadFileTypes().then((all) => {
       if (!alive) return;
+      const missing = field.allowed_file_types?.some((c) => !all.some((t) => t.code === c));
+      if (missing) {
+        fileTypesPromise = null;
+        void loadFileTypes().then((fresh) => {
+          if (!alive) return;
+          setTypes(fresh.filter((t) => field.allowed_file_types?.includes(t.code)));
+        });
+        return;
+      }
       const mine = all.filter((t) => field.allowed_file_types?.includes(t.code));
       setTypes(mine);
-      if (mine.length) setAccept(mine.map((t) => t.extension).join(','));
     });
-    return () => { alive = false; };
+    return () => {
+      alive = false;
+    };
   }, [field.allowed_file_types]);
 
-  const pick = async (file: File | undefined) => {
-    if (!file) return;
-    setLocalError(null);
-    if (field.max_file_size && file.size > field.max_file_size) {
-      setLocalError(`El archivo supera el tamaño máximo de ${formatBytes(field.max_file_size)}.`);
-      return;
+  useEffect(() => () => abortRef.current?.abort(), []);
+
+  const formats = useMemo(() => types.map((t) => t.extension).join(', '), [types]);
+
+  const accept = useMemo<Accept | undefined>(() => {
+    if (!types.length) return undefined;
+    const map: Record<string, string[]> = {};
+    for (const t of types) {
+      const mime = t.mime_type || 'application/octet-stream';
+      const exts = map[mime] ?? [];
+      const ext = t.extension.toLowerCase();
+      if (!exts.includes(ext)) exts.push(ext);
+      if (ext === '.jpg' && !exts.includes('.jpeg')) exts.push('.jpeg');
+      map[mime] = exts;
     }
-    setBusy(true);
-    try {
-      const up = await coreService.uploadSupportFile(field.id, file);
-      onChange({ id: up.id, filename: up.filename, size: up.size });
-    } catch (e: any) {
-      setLocalError(e?.message || 'No se pudo subir el archivo.');
-    } finally {
-      setBusy(false);
-      if (inputRef.current) inputRef.current.value = '';
-    }
+    return map;
+  }, [types]);
+
+  const startUploads = useCallback(
+    async (incoming: File[]) => {
+      setLocalError(null);
+      const batch = maxFiles === 1 ? incoming.slice(0, 1) : incoming.slice(0, Math.max(0, maxFiles - filesRef.current.length));
+      if (batch.length === 0) {
+        setLocalError(`Máximo ${maxFiles} archivo(s) permitidos en este campo.`);
+        return;
+      }
+      const prepared: Array<{ file: File; hash: string | null }> = [];
+      const existingHashes = new Set(
+        filesRef.current.map((f) => f.filehash?.toLowerCase()).filter(Boolean) as string[]
+      );
+      const batchHashes = new Set<string>();
+
+      for (const file of batch) {
+        if (file.size <= 0) {
+          setLocalError(`El archivo «${file.name}» está vacío.`);
+          return;
+        }
+        if (field.max_file_size && file.size > field.max_file_size) {
+          setLocalError(`«${file.name}» supera el tamaño máximo de ${formatBytes(field.max_file_size)}.`);
+          return;
+        }
+        const hash = await computeFileSha256(file);
+        if (maxFiles > 1 && hash) {
+          if (existingHashes.has(hash) || batchHashes.has(hash)) {
+            setLocalError(`«${file.name}» ya fue adjuntado en este campo (contenido duplicado).`);
+            return;
+          }
+          batchHashes.add(hash);
+        }
+        prepared.push({ file, hash });
+      }
+
+      const controller = new AbortController();
+      abortRef.current = controller;
+      setBusy(true);
+      setProgress(0);
+
+      try {
+        let current = [...filesRef.current];
+        for (const { file, hash } of prepared) {
+          setProgress(0);
+          const up = await coreService.uploadSupportFile(field.id, file, {
+            onProgress: setProgress,
+            signal: controller.signal,
+            replaceFileId: maxFiles === 1 && current[0]?.id ? current[0].id : undefined,
+            loopName,
+            filehash: hash,
+            existingFileIds: maxFiles > 1 ? current.map((f) => f.id) : undefined,
+          });
+          const ref: UploadedFileRef = {
+            id: up.id,
+            filename: up.filename,
+            size: up.size,
+            filehash: up.filehash ?? hash ?? undefined,
+          };
+          current = maxFiles === 1 ? [ref] : [...current, ref];
+          filesRef.current = current;
+          onChange(maxFiles === 1 ? current[0] : current);
+        }
+      } catch (e: any) {
+        if (e?.name === 'AbortError') {
+          setLocalError('Carga cancelada.');
+        } else {
+          setLocalError(e?.message || 'No se pudo subir el archivo.');
+        }
+      } finally {
+        abortRef.current = null;
+        setBusy(false);
+        setProgress(0);
+      }
+    },
+    [field.id, field.max_file_size, loopName, maxFiles, onChange]
+  );
+
+  const onDrop = useCallback(
+    (acceptedFiles: File[], fileRejections: FileRejection[]) => {
+      if (fileRejections.length > 0) {
+        const err = fileRejections[0].errors[0];
+        if (err?.code === 'file-too-large' && field.max_file_size) {
+          setLocalError(`El archivo supera el tamaño máximo de ${formatBytes(field.max_file_size)}.`);
+        } else if (err?.code === 'file-invalid-type') {
+          setLocalError(
+            formats
+              ? `Formato de archivo no permitido. Formatos aceptados: ${formats}.`
+              : 'Formato de archivo no permitido.'
+          );
+        } else if (err?.code === 'too-many-files') {
+          setLocalError(
+            maxFiles === 1
+              ? 'Solo puedes adjuntar un archivo por campo.'
+              : `Puedes adjuntar máximo ${maxFiles} archivo(s) en este campo.`
+          );
+        } else {
+          setLocalError(err?.message || 'Archivo no válido.');
+        }
+        return;
+      }
+      if (acceptedFiles.length > 0) {
+        void startUploads(acceptedFiles);
+      }
+    },
+    [field.max_file_size, formats, maxFiles, startUploads]
+  );
+
+  const remainingSlots = maxFiles === 1 ? 1 : Math.max(0, maxFiles - files.length);
+
+  const { getRootProps, getInputProps, isDragActive, open } = useDropzone({
+    onDrop,
+    accept,
+    maxSize: field.max_file_size || undefined,
+    multiple: maxFiles > 1,
+    maxFiles: maxFiles > 1 ? remainingSlots : 1,
+    disabled: busy || (maxFiles > 1 && files.length >= maxFiles),
+    noClick: (maxFiles === 1 && files.length > 0) || busy,
+    noKeyboard: (maxFiles === 1 && files.length > 0) || busy,
+    onDragEnter: undefined,
+    onDragOver: undefined,
+    onDragLeave: undefined,
+  });
+
+  const cancelUpload = () => {
+    abortRef.current?.abort();
   };
 
-  const download = async () => {
-    try {
-      const blob = await coreService.downloadSupportFile(value.id);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = value.filename || 'soporte';
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch (e: any) {
-      setLocalError(e?.message || 'No se pudo descargar el archivo.');
-    }
+  const removeAt = (idx: number) => {
+    const next = files.filter((_, i) => i !== idx);
+    onChange(next.length === 0 ? undefined : maxFiles === 1 ? next[0] : next);
   };
 
-  const formats = types.map((t) => t.extension).join(', ');
   return (
-    <div className="space-y-2">
-      <input ref={inputRef} id={domId} type="file" accept={accept} className="sr-only" onChange={(e) => pick(e.target.files?.[0])} {...a11y} />
-      {value?.id ? (
-        <div className={`flex flex-wrap items-center gap-2 rounded-xl border bg-white px-3.5 py-2.5 ${borderCls}`}>
-          <Paperclip className="h-4 w-4 shrink-0 text-iip-navy-700" aria-hidden="true" />
-          <span className="min-w-0 flex-1 truncate text-[15px] font-semibold text-iip-ink">{value.filename}</span>
-          <button type="button" onClick={download} className="iip-focus flex items-center gap-1 rounded-lg px-2 py-1 text-sm font-semibold text-iip-navy-700 hover:bg-iip-sky">
-            <Download className="h-4 w-4" aria-hidden="true" /> Descargar
-          </button>
-          <button type="button" onClick={() => inputRef.current?.click()} disabled={busy} className="iip-focus rounded-lg px-2 py-1 text-sm font-semibold text-iip-navy-700 hover:bg-iip-sky">
-            {busy ? 'Subiendo…' : 'Reemplazar'}
-          </button>
-          <button type="button" onClick={() => onChange(undefined)} aria-label="Quitar soporte" className="iip-focus rounded-lg p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600">
-            <X className="h-4 w-4" />
-          </button>
+    <div {...getRootProps()} className="space-y-2">
+      <input {...getInputProps({ id: domId, ...a11y })} />
+      {files.length > 0 && (
+        <div className="space-y-1.5">
+          {files.map((item, idx) => (
+            <div
+              key={`${item.id}-${idx}`}
+              className={`flex flex-wrap items-center gap-2 rounded-xl border bg-white px-3.5 py-2.5 transition-colors ${
+                isDragActive ? 'border-iip-navy-700 bg-iip-sky/50' : borderCls
+              }`}
+            >
+              <Paperclip className="h-4 w-4 shrink-0 text-iip-navy-700" aria-hidden="true" />
+              <span className="min-w-0 flex-1 truncate text-[15px] font-semibold text-iip-ink">
+                {item.filename}
+              </span>
+              <FileAccessActions
+                fileId={item.id}
+                filename={item.filename}
+                onError={(msg) => setLocalError(msg || null)}
+              />
+              {maxFiles === 1 && (
+                <button
+                  type="button"
+                  onClick={open}
+                  disabled={busy}
+                  className="iip-focus rounded-lg px-2 py-1 text-sm font-semibold text-iip-navy-700 hover:bg-iip-sky disabled:opacity-50"
+                >
+                  {busy ? 'Subiendo…' : 'Reemplazar'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => removeAt(idx)}
+                disabled={busy}
+                aria-label="Quitar soporte"
+                className="iip-focus rounded-lg p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          ))}
         </div>
-      ) : (
+      )}
+
+      {(files.length === 0 || (maxFiles > 1 && files.length < maxFiles)) && (
         <button
           type="button"
-          onClick={() => inputRef.current?.click()}
+          onClick={open}
           disabled={busy}
-          className={`iip-focus flex w-full items-center justify-center gap-2 rounded-xl border-2 border-dashed bg-white px-4 py-4 text-[15px] font-semibold text-iip-navy-700 hover:bg-iip-sky ${borderCls}`}
+          className={`iip-focus flex w-full flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed px-4 py-4 text-[15px] font-semibold text-iip-navy-700 transition-colors ${
+            isDragActive
+              ? 'border-iip-navy-700 bg-iip-sky'
+              : `bg-white hover:bg-iip-sky ${borderCls}`
+          }`}
         >
-          {busy ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Paperclip className="h-4 w-4" aria-hidden="true" />}
-          {busy ? 'Subiendo…' : 'Adjuntar soporte'}
+          <span className="flex items-center gap-2">
+            {busy ? (
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <UploadCloud className="h-4 w-4" aria-hidden="true" />
+            )}
+            {busy
+              ? `Subiendo a Drive… ${progress}%`
+              : isDragActive
+                ? 'Suelta aquí…'
+                : maxFiles > 1
+                  ? `Arrastra soportes aquí o haz clic para adjuntar (${files.length}/${maxFiles})`
+                  : 'Arrastra un soporte aquí o haz clic para adjuntar'}
+          </span>
         </button>
       )}
+
+      {busy && (
+        <div className="space-y-1.5 rounded-xl border border-iip-line bg-iip-sky/40 p-2.5">
+          <div className="flex items-center justify-between text-xs font-semibold text-iip-navy-700">
+            <span>Subiendo directo a Google Drive… {progress}%</span>
+            <button
+              type="button"
+              onClick={cancelUpload}
+              className="rounded px-2 py-0.5 text-rose-700 hover:bg-rose-100"
+            >
+              Cancelar
+            </button>
+          </div>
+          <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200">
+            <div
+              className="h-full bg-iip-navy-700 transition-all duration-150"
+              style={{ width: `${progress}%` }}
+            />
+          </div>
+        </div>
+      )}
+
       <p className="text-xs text-iip-muted">
         {formats ? `Formatos: ${formats}. ` : ''}
-        {field.max_file_size ? `Tamaño máximo: ${formatBytes(field.max_file_size)}.` : ''}
+        {field.max_file_size ? `Tamaño máximo: ${formatBytes(field.max_file_size)}. ` : ''}
+        {maxFiles > 1 ? `Hasta ${maxFiles} archivos. ` : ''}
+        Recuerda hacer clic en «Guardar borrador» para conservar este soporte en el servidor.
       </p>
       {localError && (
         <p role="alert" className="flex items-center gap-1.5 text-sm font-semibold text-rose-700">
@@ -152,7 +375,7 @@ const FileControl: React.FC<{
   );
 };
 
-export const FieldInput: React.FC<FieldInputProps> = ({ field, value, onChange, error, domId, hideLabel }) => {
+export const FieldInput: React.FC<FieldInputProps> = ({ field, value, onChange, error, domId, hideLabel, loopName }) => {
   const errId = `${domId}-err`;
   const hasError = !!error;
   const a11y = {
@@ -260,7 +483,7 @@ export const FieldInput: React.FC<FieldInputProps> = ({ field, value, onChange, 
       </div>
     );
   } else if (type === 'file') {
-    control = <FileControl field={field} domId={domId} value={value} onChange={onChange} borderCls={borderCls} a11y={a11y} />;
+    control = <FileControl field={field} domId={domId} value={value} onChange={onChange} borderCls={borderCls} a11y={a11y} loopName={loopName} />;
   } else if (type === 'numeric') {
     control = (
       <div className="relative max-w-xs">

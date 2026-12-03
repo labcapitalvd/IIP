@@ -9,7 +9,6 @@ from fastapi.responses import JSONResponse
 from shared.utils import BaseDomainError, configure_logging, getLogger, domain_exception_handler, universal_exception_handler
 
 from routers.auth import router as router_auth
-from routers.files import router as router_files
 
 configure_logging()
 
@@ -158,7 +157,7 @@ logger.info(f"Node app allow_credentials: {COOKIES_SECURE}")
 ##############################################################################################
 # Montaje de frontend en la aplicación principal
 ##############################################################################################
-public_routers = [router_auth, router_files]
+public_routers = [router_auth]
 
 private_routers = []
 

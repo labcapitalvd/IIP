@@ -4,8 +4,6 @@ import { getIndicators, getVariables, kindOf, questionFields, unpackMultiChoice,
 /**
  * Lógica pura del asistente de diligenciamiento (sin React):
  * recorrido Componente → Variable → Indicador, preguntas activas, validación y progreso.
- * Los campos `file` solo se muestran en las preguntas «Brindar información» (Sí/No + soporte);
- * en cualquier otra pregunta se ignoran.
  */
 
 export interface AnswerState {
@@ -43,6 +41,13 @@ export const isFieldFilled = (f: FormField, v: unknown): boolean => {
       const ch = f.choices?.find((c) => c.id === cid || c.code === cid);
       if (ch?.text_input?.is_required && !(otherTexts[cid] ?? '').trim()) return false;
     }
+  } else if (f.field_type_code === 'file') {
+    const items = Array.isArray(v) ? v : v != null ? [v] : [];
+    const valid = items.filter((item) =>
+      typeof item === 'object' && item !== null ? Boolean((item as any)?.id) : typeof item === 'string' && item.trim().length > 0
+    );
+    const maxFiles = Math.max(1, f.max_files ?? 1);
+    return valid.length > 0 && valid.length <= maxFiles;
   }
   return true;
 };
@@ -66,17 +71,20 @@ export const buildIndicatorRefs = (form: IIPForm, selectedIds: string[] | null):
 
 // ---- Preguntas activas ------------------------------------------------------------------
 
-const isFileField = (f: FormField) => f.field_type_code === 'file';
+/** Campos visibles/contables de una pregunta (incluidos los campos `file`). */
+export const visibleFields = (q: FormQuestion): FormField[] => questionFields(q);
 
-/** Campos visibles/contables de una pregunta (sin archivos, salvo en «Brindar información»). */
-export const visibleFields = (q: FormQuestion): FormField[] => {
-  const fields = questionFields(q);
-  return kindOf(q) === 'share_info' ? fields : fields.filter((f) => !isFileField(f));
+/** En preguntas `share_info` (Sí/No + soporte), el campo de soporte solo aplica si marcó Sí. */
+export const activeQuestionFields = (q: FormQuestion, answers: Record<string, any>): FormField[] => {
+  const fields = visibleFields(q);
+  if (kindOf(q) === 'share_info' && fields.length >= 2) {
+    return answers[fields[0].id] === true ? fields : [fields[0]];
+  }
+  return fields;
 };
 
-/** Una pregunta bucle con `depends_on` solo aplica si la pregunta de la que depende tiene esa respuesta. */
+/** Una pregunta con `depends_on` solo aplica si la pregunta de la que depende tiene esa respuesta. */
 export const isQuestionActive = (q: FormQuestion, siblings: FormQuestion[], answers: Record<string, any>): boolean => {
-  if (kindOf(q) === 'file') return false;
   if (visibleFields(q).length === 0 && !q.card_template.is_repeatable) return false;
   if (!q.depends_on) return true;
   const parent = siblings.find((s) => s.id === q.depends_on!.question_id);
@@ -103,15 +111,21 @@ export const validateIndicator = (indicator: FormSection, state: AnswerState): R
       entries.forEach((entry, i) => {
         visibleFields(q).forEach((f) => {
           const val = entry.answers[f.id];
-          if ((f.is_required || isFilled(val)) && !isFieldFilled(f, val))
+          if (f.field_type_code === 'file' && Array.isArray(val) && val.length > Math.max(1, f.max_files ?? 1)) {
+            errors[`${entry.id}_${f.id}`] = `«${f.label}» admite máximo ${Math.max(1, f.max_files ?? 1)} archivo(s) en la ficha #${i + 1}.`;
+          } else if ((f.is_required || isFilled(val)) && !isFieldFilled(f, val)) {
             errors[`${entry.id}_${f.id}`] = `«${f.label}» es obligatorio en la ficha #${i + 1}.`;
+          }
         });
       });
     } else {
-      visibleFields(q).forEach((f) => {
+      activeQuestionFields(q, state.answers).forEach((f) => {
         const val = state.answers[f.id];
-        if ((f.is_required || isFilled(val)) && !isFieldFilled(f, val))
+        if (f.field_type_code === 'file' && Array.isArray(val) && val.length > Math.max(1, f.max_files ?? 1)) {
+          errors[f.id] = `«${f.label}» admite máximo ${Math.max(1, f.max_files ?? 1)} archivo(s).`;
+        } else if ((f.is_required || isFilled(val)) && !isFieldFilled(f, val)) {
           errors[f.id] = `«${f.label}» es obligatorio.`;
+        }
       });
     }
   }
@@ -136,7 +150,7 @@ export const indicatorProgress = (indicator: FormSection, state: AnswerState): I
       const entries = state.cardEntries[q.id] ?? [];
       if (entries.some((e) => Object.values(e.answers).some(isFilled))) answered += 1;
     } else {
-      visibleFields(q).forEach((f) => {
+      activeQuestionFields(q, state.answers).forEach((f) => {
         total += 1;
         if (isFieldFilled(f, state.answers[f.id])) answered += 1;
       });

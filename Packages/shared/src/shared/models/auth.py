@@ -3,6 +3,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING
 from uuid import UUID
 
+from sqlalchemy import Index
 from sqlalchemy.orm import Mapped, relationship
 
 from shared.db import (
@@ -139,13 +140,17 @@ class RefreshSession(Base):
     """
 
     __tablename__ = TargetTable.REFRESH_SESSIONS.table
-    __table_args__ = {"schema": TargetTable.REFRESH_SESSIONS.schema}
+    __table_args__ = (
+        Index("idx_refresh_sessions_sid_active_exp", "session_id", "is_active", "expires_at"),
+        {"schema": TargetTable.REFRESH_SESSIONS.schema},
+    )
 
     user_id: Mapped[UUID] = column_fk(
         target=f"{TargetTable.USERS.fq_name}.id", ondelete="CASCADE"
     )
 
     jti: Mapped[UUID] = column_uuid()
+    session_id: Mapped[UUID] = column_uuid(index=True)
     refresh_hash: Mapped[str] = column_short_text()
 
     expires_at: Mapped[datetime] = column_datetime()

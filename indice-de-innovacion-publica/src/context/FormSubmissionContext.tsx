@@ -1,5 +1,5 @@
 import { flattenForEntity, unpackMultiChoice, unpackSingleChoice } from '../utils/formTree';
-import { isQuestionActive, selectedComponents } from '../utils/guidedForm';
+import { activeQuestionFields, isQuestionActive, selectedComponents } from '../utils/guidedForm';
 import React, { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
 import {
   CardEntryAnswer,
@@ -478,8 +478,19 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode }> = (
             ...(Object.keys(cleanedTexts).length > 0 ? { other_texts: cleanedTexts } : {}),
           };
         }
-        case 'file':
-          return { type: 'file', field_id, value: typeof rawVal === 'object' ? String((rawVal as any).id) : String(rawVal) };
+        case 'file': {
+          const items = Array.isArray(rawVal) ? rawVal : rawVal != null ? [rawVal] : [];
+          const fileIds = items
+            .map((item) => (typeof item === 'object' && item !== null ? (item as any).id : item))
+            .filter(Boolean)
+            .map(String);
+          if (fileIds.length === 0) return null;
+          return {
+            type: 'file',
+            field_id,
+            value: fileIds.length === 1 ? fileIds[0] : fileIds,
+          };
+        }
         case 'text':
         default:
           return { type: 'text', field_id, value: String(rawVal) };
@@ -516,11 +527,9 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode }> = (
             payload.push(cardEntryPayload);
           });
         } else {
-          q.card_template.field_groups.forEach((fg) => {
-            fg.fields.forEach((field) => {
-              const a = toAnswer(field, answers[field.id]);
-              if (a) payload.push(a);
-            });
+          activeQuestionFields(q, answers).forEach((field) => {
+            const a = toAnswer(field, answers[field.id]);
+            if (a) payload.push(a);
           });
         }
       });

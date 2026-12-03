@@ -1,7 +1,12 @@
+import os
 from uuid import UUID
+
+import httpx
 
 from shared.db import UnitOfWork
 from shared.infrastructure import valkey_client
+from shared.utils.internal_auth import sign_internal_request
+from shared.utils.logger import getLogger
 
 from ..repositories import (
     ActorRepository,
@@ -11,6 +16,8 @@ from ..repositories import (
     TierRepository,
     UserRepository,
 )
+
+logger = getLogger(__name__)
 
 
 class AuthUoW(UnitOfWork):
@@ -56,3 +63,32 @@ class AuthUoW(UnitOfWork):
             await valkey_client.delete(cache_key)
 
         self.add_post_commit_hook(valkey_delete_operation)
+
+    def _schedule_core_revoke(self, path: str) -> None:
+        async def core_revoke_operation() -> None:
+            host = os.getenv("HOST_CORE", "core")
+            port = os.getenv("PORT_CORE", "4289")
+            url = f"http://{host}:{port}{path}"
+            headers = sign_internal_request("POST", path)
+            try:
+                async with httpx.AsyncClient(timeout=5.0) as client:
+                    resp = await client.post(url, headers=headers)
+                    if resp.status_code >= 400:
+                        logger.warning(
+                            "Core drive revoke failed (%s) for %s: %s",
+                            resp.status_code,
+                            path,
+                            resp.text,
+                        )
+            except Exception as exc:
+                logger.warning("Core drive revoke unreachable for %s: %s", path, exc)
+
+        self.add_post_commit_hook(core_revoke_operation)
+
+    def revoke_drive_session(self, session_id: UUID) -> None:
+        """Schedules Drive temporary access revocation for a session post-commit."""
+        self._schedule_core_revoke(f"/private/files/sessions/{session_id}/revoke")
+
+    def revoke_drive_user(self, user_id: UUID) -> None:
+        """Schedules Drive temporary access revocation for all sessions of a user post-commit."""
+        self._schedule_core_revoke(f"/private/files/users/{user_id}/revoke")

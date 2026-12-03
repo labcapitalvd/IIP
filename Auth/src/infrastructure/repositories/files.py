@@ -50,7 +50,7 @@ class FileRepository(BaseRepository[File]):
         """Fetch low-level physical file metadata by content SHA hash (CAS lookups)."""
         stmt = select(File).where(File.filehash == filehash)
         result = await self.session.execute(stmt)
-        return result.scalar_one_or_none()
+        return result.scalars().first()
 
     async def get_all_by_owner(self, owner_id: UUID | str) -> Sequence[File]:
         """Fetch all physical files uploaded by a given user."""

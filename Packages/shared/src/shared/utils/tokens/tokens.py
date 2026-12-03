@@ -48,7 +48,10 @@ TokenType = Literal["access", "refresh"]
 
 
 def generate_token(
-    user_id: UUID, username: str, token_type: TokenType = "access"
+    user_id: UUID,
+    username: str,
+    token_type: TokenType = "access",
+    session_id: UUID | None = None,
 ) -> tuple[str, int, UUID | None]:
     """
     Generate either an access or refresh token.
@@ -73,6 +76,8 @@ def generate_token(
             "iat": int(now.timestamp()),
             "exp": int(exp.timestamp()),
         }
+        if session_id is not None:
+            claims["sid"] = str(session_id)
 
         jti: UUID | None = None
         if token_type == "refresh":
@@ -89,17 +94,15 @@ def generate_token(
         raise TokenEncodeError(f"Error encoding {token_type} token") from e
 
 
-def decode_token(token: str, expected_type: TokenType):
-    """
-    Decode a JWT and validate its type.
-    expected_type: "access" | "refresh"
-    """
+def _decode_raw_token(token: str, expected_type: TokenType, *, validate_claims: bool):
     try:
         payload = jwt.decode(
             token,
             PUBLIC_KEY,
             algorithms=["Ed25519"],
         )
+        if validate_claims:
+            jwt.JWTClaimsRegistry(leeway=10).validate(payload.claims)
 
         if payload.claims.get("token_type") != expected_type:
             raise TokenTypeError(f"Token must be a {expected_type} token")
@@ -126,6 +129,22 @@ def decode_token(token: str, expected_type: TokenType):
 
     except JoseError as e:
         raise TokenDecodeError(f"Error decoding {expected_type} token") from e
+
+
+def decode_token(token: str, expected_type: TokenType):
+    """
+    Decode a JWT, validate standard time claims (`exp`, `nbf`, `iat`), and validate its type.
+    expected_type: "access" | "refresh"
+    """
+    return _decode_raw_token(token, expected_type, validate_claims=True)
+
+
+def decode_token_allow_expired(token: str, expected_type: TokenType):
+    """
+    Decode a JWT verifying signature and `token_type`, allowing expired `exp`
+    (used exclusively to resolve `sid` during logout).
+    """
+    return _decode_raw_token(token, expected_type, validate_claims=False)
 
 
 def get_claims(token: str) -> dict:
@@ -206,6 +225,15 @@ class SessionContext:
                 raise InvalidPlatformError(
                     "Browsers cannot claim to be mobile to bypass cookie security."
                 )
+
+    @property
+    def optional_refresh_token(self) -> str | None:
+        """Extracts the refresh token without raising if absent."""
+        if self.platform == "web":
+            return self._cookie_token
+        if self.platform == "mobile":
+            return self._header_token
+        raise InvalidPlatformError(f"Unknown platform: {self.platform}")
 
     @property
     def refresh_token(self) -> str:

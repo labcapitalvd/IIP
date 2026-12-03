@@ -228,9 +228,11 @@ export interface FormField {
   placeholder?: string;
   help_text?: string;
   unit?: string;
-  /** Campos `file`: códigos de tipos de archivo permitidos y tamaño máximo en bytes. */
+  /** Campos `file`: códigos de tipos de archivo permitidos, extensiones adicionales, tamaño máximo y cantidad. */
   allowed_file_types?: string[];
+  custom_file_extensions?: string[];
   max_file_size?: number;
+  max_files?: number;
   min_value?: number;
   max_value?: number;
   choices?: FieldChoice[];
@@ -428,6 +430,7 @@ export interface FieldTree {
   display_order: number;
   allowed_file_type_codes: string[];
   max_file_size: number | null;
+  max_files?: number | null;
   unit?: string | null;
   min_value?: number | null;
   max_value?: number | null;
@@ -522,7 +525,7 @@ export interface MultiChoiceAnswer {
 export interface FileAnswer {
   type: 'file';
   field_id: string;
-  value: string | null; // UUID of an already uploaded file
+  value: string | string[] | null; // UUID or list of UUIDs of already uploaded files
 }
 
 export interface CardEntryAnswer {

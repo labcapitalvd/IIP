@@ -1,5 +1,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal
+import mimetypes
+import re
 from uuid import UUID, uuid4
 
 from shared.enums import RuleTypesEnum
@@ -467,32 +469,93 @@ class FormService:
 
         return field
 
+    async def _get_or_create_rule_type(
+        self, uow: FormDesignUoW, rule_code: str, error_cls: type[Exception]
+    ) -> RuleType:
+        rule_type = await uow.rule_types.get_by_code(code=rule_code)
+        if rule_type:
+            return rule_type
+        spec = next((t for t in RuleTypesEnum if t.code == rule_code), None)
+        if spec is None:
+            raise error_cls(f"Rule type '{rule_code}' is unknown.")
+        rule_type = RuleType(code=spec.code, label=spec.label, description=spec.description)
+        uow.session.add(rule_type)
+        await uow.session.flush()
+        return rule_type
+
+    async def _resolve_custom_extensions(
+        self, uow: FormDesignUoW, extensions: list[str], max_file_size: int
+    ) -> list[str]:
+        """Normaliza extensiones (.xxx), reutiliza FileType existente o crea uno personalizado."""
+        resolved: list[str] = []
+        for raw in extensions:
+            ext = raw.strip().lower()
+            if not ext:
+                continue
+            if not ext.startswith("."):
+                ext = f".{ext}"
+            if not re.fullmatch(r"\.[a-z0-9]{1,15}", ext):
+                raise InvalidFileFieldError(
+                    f"Extensión de archivo no válida: '{raw}'. Use formato .xxx (ej. .csv, .sav)."
+                )
+            existing = await uow.session.scalar(
+                select(FileType).where(func.lower(FileType.extension) == ext)
+            )
+            if existing:
+                resolved.append(existing.code)
+                continue
+            base_code = f"ext_{ext[1:]}"[:50]
+            code_taken = await uow.session.scalar(
+                select(FileType.id).where(FileType.code == base_code)
+            )
+            code = f"{base_code[:43]}_{uuid4().hex[:6]}" if code_taken else base_code
+            mime = mimetypes.guess_type(f"archivo{ext}")[0] or "application/octet-stream"
+            ft = FileType(
+                code=code,
+                label=f"Archivo {ext.upper()}",
+                description="Extensión personalizada configurada en formulario",
+                mime_type=mime,
+                extension=ext,
+                category="personalizado",
+                max_size=Decimal(max(max_file_size, 25 * 1024 * 1024)),
+            )
+            uow.session.add(ft)
+            await uow.session.flush()
+            resolved.append(ft.code)
+        return resolved
+
     async def _build_file_rules(
         self, uow: FormDesignUoW, field: Field, field_data: CreateFieldRequest
     ) -> None:
-        """Un campo `file` guarda sus tipos permitidos y su tamaño máximo como FieldRules."""
-        codes = list(dict.fromkeys(field_data.allowed_file_type_codes))
-        if not codes or not field_data.max_file_size:
+        """Un campo `file` guarda sus tipos permitidos, tamaño máximo y cantidad de archivos como FieldRules."""
+        if not field_data.max_file_size:
             raise InvalidFileFieldError(
                 f"File field '{field_data.code}' needs allowed file types and a max size."
+            )
+        custom_codes = await self._resolve_custom_extensions(
+            uow, field_data.custom_file_extensions, field_data.max_file_size
+        )
+        codes = list(dict.fromkeys([*field_data.allowed_file_type_codes, *custom_codes]))
+        if not codes:
+            raise InvalidFileFieldError(
+                f"File field '{field_data.code}' needs allowed file types and a max size."
+            )
+        max_files = field_data.max_files if field_data.max_files is not None else 1
+        if max_files < 1:
+            raise InvalidFileFieldError(
+                f"File field '{field_data.code}' max_files must be at least 1."
             )
         file_types = await uow.file_types.get_by_codes(codes)
         if len(file_types) != len(codes):
             unknown = set(codes) - {t.code for t in file_types}
             raise InvalidFileFieldError(f"Unknown file types: {', '.join(sorted(unknown))}.")
-        limit = int(min(t.max_size for t in file_types))
-        if field_data.max_file_size > limit:
-            raise InvalidFileFieldError(
-                f"Max size {field_data.max_file_size} exceeds the limit of the selected types ({limit} bytes)."
-            )
 
         for rule_code, value, message in (
             ("file_types", ",".join(codes), "Tipo de archivo no permitido."),
             ("max_file_size", str(field_data.max_file_size), "El archivo supera el tamaño máximo permitido."),
+            ("max_files", str(max_files), "Supera la cantidad máxima de archivos permitidos."),
         ):
-            rule_type = await uow.rule_types.get_by_code(code=rule_code)
-            if not rule_type:
-                raise InvalidFileFieldError(f"Rule type '{rule_code}' is not seeded.")
+            rule_type = await self._get_or_create_rule_type(uow, rule_code, InvalidFileFieldError)
             field.field_rules.append(
                 FieldRule(rule_type_id=rule_type.id, rule_value=value, error_message=message)
             )
@@ -520,15 +583,9 @@ class FormService:
                 ("max_value", format(max_value.normalize(), "f"), "El valor supera el máximo permitido.")
             )
         for rule_code, value, message in rules:
-            rule_type = await uow.rule_types.get_by_code(code=rule_code)
-            if not rule_type:
-                # Base ya creada sin re-correr el seeder: se registra el tipo de regla del enum.
-                spec = next((t for t in RuleTypesEnum if t.code == rule_code), None)
-                if spec is None:
-                    raise InvalidNumericFieldError(f"Rule type '{rule_code}' is unknown.")
-                rule_type = RuleType(code=spec.code, label=spec.label, description=spec.description)
-                uow.session.add(rule_type)
-                await uow.session.flush()
+            rule_type = await self._get_or_create_rule_type(
+                uow, rule_code, InvalidNumericFieldError
+            )
             field.field_rules.append(
                 FieldRule(rule_type_id=rule_type.id, rule_value=value, error_message=message)
             )
