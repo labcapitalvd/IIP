@@ -68,8 +68,8 @@ class MultiChoiceAnswerIn(_AnswerIn):
 
 class FileAnswerIn(_AnswerIn):
     type: Literal["file"]
-    value: UUID | None = Field(
-        default=None, description="Id del archivo ya subido (`files.files`)."
+    value: UUID | list[UUID] | None = Field(
+        default=None, description="Id o lista de ids de archivos ya subidos (`files.files`)."
     )
 
 
@@ -185,6 +185,15 @@ class ResponseAnswerOut(BaseSchema):
     other_texts: dict[UUID, str] | None = Field(
         default=None, description="Textos libres por opción en multiselección (si aplica)."
     )
+    files: list["ResponseFileRefOut"] | None = Field(
+        default=None, description="Archivos adjuntos cuando el campo es de tipo file."
+    )
+
+
+class ResponseFileRefOut(BaseSchema):
+    id: UUID
+    filename: str
+    filehash: str | None = None
 
 
 class ResponseCardOut(BaseSchema):

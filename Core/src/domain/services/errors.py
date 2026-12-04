@@ -241,3 +241,28 @@ class FileNotFoundError_(FormError):
 class FileAccessError(FormError):
     status_code = 404  # no revelar la existencia del archivo
     message = "The requested file does not exist."
+
+
+class DriveIntegrationError(FormError):
+    status_code = 502
+    message = "No fue posible comunicarse con Google Drive. Intenta de nuevo."
+
+
+class DriveNotFoundError(DriveIntegrationError):
+    status_code = 404
+    message = "El recurso solicitado no existe en Google Drive."
+
+
+class DriveQuotaError(FormError):
+    status_code = 503
+    message = "Google Drive alcanzó temporalmente su límite de almacenamiento o compartición. Intenta de nuevo en unos minutos."
+
+
+class UploadSessionExpiredError(FormError):
+    status_code = 410
+    message = "La sesión de carga expiró o ya fue procesada; inicia la subida nuevamente."
+
+
+class FileAuthSessionError(FormError):
+    status_code = 401
+    message = "Tu sesión no está activa; vuelve a iniciar sesión."

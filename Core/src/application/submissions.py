@@ -17,6 +17,7 @@ from infrastructure.uow import SubmissionUoW
 from schemas.submissions import (
     ResponseAnswerOut,
     ResponseCardOut,
+    ResponseFileRefOut,
     ResponseSubmissionDetail,
     ResponseSubmissionSummary,
 )
@@ -271,10 +272,10 @@ class SubmissionAppService:
             file_ids = {a.value_id for a in answers if isinstance(a, AnswerFile) and a.value_id}
             files = (
                 {
-                    fid: name
-                    for fid, name in (
+                    fid: (name, fhash)
+                    for fid, name, fhash in (
                         await session.execute(
-                            select(File.id, File.filename).where(File.id.in_(file_ids))
+                            select(File.id, File.filename, File.filehash).where(File.id.in_(file_ids))
                         )
                     ).all()
                 }
@@ -297,6 +298,7 @@ class SubmissionAppService:
                 display: str
                 other_text: str | None = None
                 other_texts: dict[UUID, str] | None = None
+                file_refs: list[ResponseFileRefOut] | None = None
                 if isinstance(a, AnswerBoolean):
                     value, display = a.value, "Sí" if a.value else "No"
                 elif isinstance(a, AnswerNumeric):
@@ -320,7 +322,10 @@ class SubmissionAppService:
                         for i in ids
                     )
                 elif isinstance(a, AnswerFile):
-                    value, display = a.value_id, files.get(a.value_id, "") if a.value_id else ""
+                    fname, fhash = files.get(a.value_id, ("", None)) if a.value_id else ("", None)
+                    value, display = a.value_id, fname
+                    if a.value_id:
+                        file_refs = [ResponseFileRefOut(id=a.value_id, filename=fname, filehash=fhash)]
                 elif isinstance(a, AnswerText):
                     value, display = a.value, a.value
                 else:  # pragma: no cover - tipos futuros
@@ -336,17 +341,46 @@ class SubmissionAppService:
                     display=display,
                     other_text=other_text,
                     other_texts=other_texts,
+                    files=file_refs,
                 )
 
-            top = [
-                convert(a)
-                for a in answers
-                if a.card_entry_id is None and not isinstance(a, AnswerCardEntry)
-            ]
-            children: dict[UUID, list[ResponseAnswerOut]] = {}
+            def collect_answers(raw_list: list[Answer]) -> list[ResponseAnswerOut]:
+                out: list[ResponseAnswerOut] = []
+                file_idx: dict[UUID, int] = {}
+                for a in raw_list:
+                    converted = convert(a)
+                    if isinstance(a, AnswerFile):
+                        existing_pos = file_idx.get(a.field_id)
+                        if existing_pos is not None:
+                            prev = out[existing_pos]
+                            merged_files = list(prev.files or []) + list(converted.files or [])
+                            ids = [f.id for f in merged_files]
+                            out[existing_pos] = prev.model_copy(
+                                update={
+                                    "value": ids[0] if len(ids) == 1 else ids,
+                                    "display": ", ".join(f.filename for f in merged_files if f.filename),
+                                    "files": merged_files or None,
+                                }
+                            )
+                            continue
+                        file_idx[a.field_id] = len(out)
+                    out.append(converted)
+                return out
+
+            top = collect_answers(
+                [
+                    a
+                    for a in answers
+                    if a.card_entry_id is None and not isinstance(a, AnswerCardEntry)
+                ]
+            )
+            children_raw: dict[UUID, list[Answer]] = {}
             for a in answers:
                 if a.card_entry_id is not None:
-                    children.setdefault(a.card_entry_id, []).append(convert(a))
+                    children_raw.setdefault(a.card_entry_id, []).append(a)
+            children: dict[UUID, list[ResponseAnswerOut]] = {
+                cid: collect_answers(alist) for cid, alist in children_raw.items()
+            }
 
             qlabels = {v[2]: v[3] for v in fields.values()}
             titles = {

@@ -83,10 +83,20 @@ class CreateFieldRequest(BaseSchema):
         default_factory=list,
         description="Solo para campos `file`: códigos de reference.file_types permitidos",
     )
+    custom_file_extensions: list[str] = Field(
+        default_factory=list,
+        description="Solo para campos `file`: extensiones adicionales con punto (ej. .csv, .sav)",
+    )
     max_file_size: int | None = Field(
         default=None,
         gt=0,
         description="Solo para campos `file`: tamaño máximo en bytes (<= máximo de cada tipo)",
+    )
+    max_files: int | None = Field(
+        default=None,
+        ge=1,
+        le=50,
+        description="Solo para campos `file`: cantidad máxima de archivos permitidos (por defecto 1)",
     )
     unit: str | None = Field(
         default=None,
@@ -345,6 +355,7 @@ class ResponseFieldTree(UuidSchema):
     display_order: int
     allowed_file_type_codes: list[str] = Field(default_factory=list)
     max_file_size: int | None = None
+    max_files: int | None = None
     unit: str | None = None
     min_value: float | None = None
     max_value: float | None = None

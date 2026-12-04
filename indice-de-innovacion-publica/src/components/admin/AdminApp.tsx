@@ -11,8 +11,10 @@ import { ActorsManager } from './ActorsManager';
 import { ParametersManager } from './ParametersManager';
 import { HistoricalLoadManager } from './HistoricalLoadManager';
 import { ReopenRequestsManager } from './ReopenRequestsManager';
+import { GoogleDriveManager } from './GoogleDriveManager';
 import {
   Building2,
+  Cloud,
   FileSpreadsheet,
   FileCheck2,
   FileText,
@@ -35,6 +37,7 @@ const NAV: { id: AdminTab; label: string; icon: React.ElementType }[] = [
   { id: 'actors', label: 'Entidades y sectores', icon: Building2 },
   { id: 'historical', label: 'Cargas históricas', icon: FileSpreadsheet },
   { id: 'parameters', label: 'Parámetros', icon: SlidersHorizontal },
+  { id: 'googleDrive', label: 'Google Drive', icon: Cloud },
 ];
 
 /** Pestaña activa según la URL (/admin/formularios, /admin/asignaciones…). */
@@ -128,6 +131,7 @@ export const AdminApp: React.FC<{ pathname: string }> = ({ pathname }) => {
         {tab === 'actors' && <ActorsManager />}
         {tab === 'historical' && <HistoricalLoadManager />}
         {tab === 'parameters' && <ParametersManager pathname={pathname} />}
+        {tab === 'googleDrive' && <GoogleDriveManager />}
       </main>
     </div>
   );

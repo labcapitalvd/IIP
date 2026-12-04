@@ -208,6 +208,7 @@ def _section_tree(sections: list[Section]) -> list[ResponseSectionTree]:
     def field_tree(f) -> ResponseFieldTree:
         rules = {r.rule.code: r.rule_value for r in f.field_rules if r.rule}
         max_size = rules.get("max_file_size")
+        max_files = rules.get("max_files")
         return ResponseFieldTree(
             id=f.id,
             code=f.code,
@@ -218,6 +219,7 @@ def _section_tree(sections: list[Section]) -> list[ResponseSectionTree]:
             display_order=f.display_order,
             allowed_file_type_codes=[c for c in rules.get("file_types", "").split(",") if c],
             max_file_size=int(max_size) if max_size and max_size.isdigit() else None,
+            max_files=int(max_files) if max_files and max_files.isdigit() else None,
             unit=rules.get("unit"),
             min_value=_decimal_or_none(rules.get("min_value")),
             max_value=_decimal_or_none(rules.get("max_value")),

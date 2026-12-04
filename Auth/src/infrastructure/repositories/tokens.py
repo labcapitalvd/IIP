@@ -38,3 +38,31 @@ class RefreshTokenRepository(BaseRepository[RefreshSession]):
             .values(is_active=False)
         )
         await self.session.execute(stmt)
+
+    async def deactivate_by_session_id(self, session_id: UUID | str) -> list[UUID]:
+        """Deactivates all refresh sessions sharing `session_id` and returns affected JTIs."""
+        stmt = (
+            update(RefreshSession)
+            .where(
+                RefreshSession.session_id == self._to_uuid(session_id),
+                RefreshSession.is_active.is_(True),
+            )
+            .values(is_active=False)
+            .returning(RefreshSession.jti)
+        )
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
+    async def deactivate_by_user_id(self, user_id: UUID | str) -> list[UUID]:
+        """Deactivates all active refresh sessions for a user and returns affected JTIs."""
+        stmt = (
+            update(RefreshSession)
+            .where(
+                RefreshSession.user_id == self._to_uuid(user_id),
+                RefreshSession.is_active.is_(True),
+            )
+            .values(is_active=False)
+            .returning(RefreshSession.jti)
+        )
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())

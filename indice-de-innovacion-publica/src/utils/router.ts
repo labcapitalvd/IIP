@@ -51,6 +51,7 @@ export const ROUTES = {
     actors: '/admin/entidades',
     historical: '/admin/cargas-historicas',
     parameters: '/admin/parametros',
+    googleDrive: '/admin/google-drive',
   },
   entity: {
     forms: '/entidad/formularios',

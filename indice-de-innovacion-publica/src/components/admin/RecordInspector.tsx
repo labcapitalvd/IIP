@@ -6,6 +6,7 @@ import { EntityResults, EntitySubmission, FormQuestion, FormSection, IIPForm, Mo
 import { ROUTES, navigate } from '../../utils/router';
 import { deleteSubmissionWithConfirm } from '../../utils/deleteSubmissionFlow';
 import { getIndicators, getVariables, kindOf, numberQuestions, questionFields } from '../../utils/formTree';
+import { FileAccessActions } from '../common/FileAccessActions';
 
 const fmt = (n: number) => new Intl.NumberFormat('es-CO', { maximumFractionDigits: 4 }).format(n);
 
@@ -301,14 +302,39 @@ const QuestionAnswer: React.FC<{ q: FormQuestion; number: string; submission: En
                   )}
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {fields.map((f) => (
-                    <div key={f.id} className="bg-slate-50 p-2 rounded-lg border border-slate-100">
-                      <span className="text-[10px] text-slate-400 block">{f.label}</span>
-                      <span className="font-medium text-slate-800">
-                        {card.display?.[f.id] || <em className="text-slate-300 font-normal">Sin respuesta</em>}
-                      </span>
-                    </div>
-                  ))}
+                  {fields.map((f) => {
+                    const rawVal = card.answers?.[f.id];
+                    const fileItems: Array<{ id: string; filename?: string }> =
+                      f.field_type_code === 'file'
+                        ? Array.isArray(rawVal)
+                          ? rawVal.filter((x) => x?.id).map((x) => ({ id: String(x.id), filename: x.filename }))
+                          : rawVal?.id
+                            ? [{ id: String(rawVal.id), filename: rawVal.filename }]
+                            : typeof rawVal === 'string' && rawVal
+                              ? [{ id: rawVal }]
+                              : []
+                        : [];
+                    const displayVal = card.display?.[f.id];
+                    return (
+                      <div key={f.id} className="bg-slate-50 p-2 rounded-lg border border-slate-100">
+                        <span className="text-[10px] text-slate-400 block">{f.label}</span>
+                        {fileItems.length > 0 ? (
+                          <div className="space-y-1 mt-0.5">
+                            {fileItems.map((fi) => (
+                              <div key={fi.id} className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-medium text-slate-800 truncate">{fi.filename || displayVal || 'Soporte adjunto'}</span>
+                                <FileAccessActions fileId={fi.id} filename={fi.filename || displayVal} compact />
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="font-medium text-slate-800">
+                            {displayVal || <em className="text-slate-300 font-normal">Sin respuesta</em>}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             ))}
@@ -316,14 +342,39 @@ const QuestionAnswer: React.FC<{ q: FormQuestion; number: string; submission: En
         )
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          {fields.map((f) => (
-            <div key={f.id} className="bg-white p-2 rounded-lg border border-slate-100">
-              {fields.length > 1 && <span className="text-[10px] text-slate-400 block">{f.label}</span>}
-              <span className="font-medium text-slate-800">
-                {submission.display_values?.[f.id] || <em className="text-slate-300 font-normal">Sin respuesta</em>}
-              </span>
-            </div>
-          ))}
+          {fields.map((f) => {
+            const rawVal = submission.raw_answers?.[f.id];
+            const fileItems: Array<{ id: string; filename?: string }> =
+              f.field_type_code === 'file'
+                ? Array.isArray(rawVal)
+                  ? rawVal.filter((x) => x?.id).map((x) => ({ id: String(x.id), filename: x.filename }))
+                  : rawVal?.id
+                    ? [{ id: String(rawVal.id), filename: rawVal.filename }]
+                    : typeof rawVal === 'string' && rawVal
+                      ? [{ id: rawVal }]
+                      : []
+                : [];
+            const displayVal = submission.display_values?.[f.id];
+            return (
+              <div key={f.id} className="bg-white p-2 rounded-lg border border-slate-100">
+                {fields.length > 1 && <span className="text-[10px] text-slate-400 block">{f.label}</span>}
+                {fileItems.length > 0 ? (
+                  <div className="space-y-1 mt-0.5">
+                    {fileItems.map((fi) => (
+                      <div key={fi.id} className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-medium text-slate-800 truncate">{fi.filename || displayVal || 'Soporte adjunto'}</span>
+                        <FileAccessActions fileId={fi.id} filename={fi.filename || displayVal} compact />
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <span className="font-medium text-slate-800">
+                    {displayVal || <em className="text-slate-300 font-normal">Sin respuesta</em>}
+                  </span>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
     </div>

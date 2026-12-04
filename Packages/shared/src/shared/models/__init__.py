@@ -12,7 +12,15 @@ from .auth import (
     UserProfile,
     UserTier,
 )
-from .files import Attachment, File, FileType
+from .files import (
+    Attachment,
+    DriveAccessGrant,
+    DriveConfig,
+    DriveFolder,
+    DriveUploadSession,
+    File,
+    FileType,
+)
 from .forms import (
     CardTemplate,
     Field,
@@ -65,6 +73,10 @@ __all__ = [
     "LogActionType",
     "ActivityLog",
     "Attachment",
+    "DriveFolder",
+    "DriveUploadSession",
+    "DriveAccessGrant",
+    "DriveConfig",
     "FileType",
     "File",
     # Interactions
