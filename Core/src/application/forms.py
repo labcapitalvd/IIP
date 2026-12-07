@@ -17,6 +17,7 @@ from schemas.forms import (
     ResponseFormStatus,
     ResponseFormSummary,
     ResponseFormTree,
+    ResponseLoopReference,
     ResponseQuestionDependency,
     ResponseQuestionTree,
     ResponseSectionTree,
@@ -163,13 +164,38 @@ def _section_tree(sections: list[Section]) -> list[ResponseSectionTree]:
     def question_tree(q: Question) -> ResponseQuestionTree:
         ct = q.card_template
         fields = [f for g in ct.field_groups for f in g.fields] if ct else []
-        dep = next((d for f in fields for d in f.dependencies_triggered_by_others), None)
-        depends_on = None
-        if dep and dep.depends_on_field_id in question_of_field:
-            depends_on = ResponseQuestionDependency(
-                question_id=question_of_field[dep.depends_on_field_id],
-                expected_value=bool((dep.expected_value or {}).get("value", True)),
+        seen_deps: set[tuple] = set()
+        deps_list: list[ResponseQuestionDependency] = []
+        for f in fields:
+            for d in f.dependencies_triggered_by_others:
+                if d.depends_on_field_id not in question_of_field:
+                    continue
+                op_code = d.operator_type.code if d.operator_type else "eq"
+                raw_val = (d.expected_value or {}).get("value", True)
+                key = (question_of_field[d.depends_on_field_id], d.depends_on_field_id, op_code, str(raw_val))
+                if key in seen_deps:
+                    continue
+                seen_deps.add(key)
+                deps_list.append(
+                    ResponseQuestionDependency(
+                        question_id=question_of_field[d.depends_on_field_id],
+                        field_id=d.depends_on_field_id,
+                        operator_code=op_code,
+                        expected_value=raw_val,
+                    )
+                )
+        depends_on = deps_list[0] if deps_list else None
+        loop_refs = [
+            ResponseLoopReference(
+                id=r.id,
+                source_question_id=r.source_question_id,
+                display_order=r.display_order,
+                condition_field_id=r.condition_field_id,
+                condition_choice_id=r.condition_choice_id,
+                condition_value=r.condition_value,
             )
+            for r in _by_order(q.loop_references)
+        ]
         return ResponseQuestionTree(
             id=q.id,
             code=q.code,
@@ -181,8 +207,11 @@ def _section_tree(sections: list[Section]) -> list[ResponseSectionTree]:
             display_order=q.display_order,
             weight=float(sum((c.weight for c in q.criteria), 0)),
             grading_guide=next((c.description for c in q.criteria if c.description), None),
-            source_question_id=q.source_question_id,
+            source_question_id=q.source_question_id or (loop_refs[0].source_question_id if loop_refs else None),
+            loop_references=loop_refs,
             depends_on=depends_on,
+            dependencies=deps_list,
+            dependency_mode=q.dependency_mode if q.dependency_mode in ("AND", "OR") else "AND",
             card_template=ResponseCardTemplateTree(
                 id=ct.id,
                 code=ct.code,
@@ -223,6 +252,8 @@ def _section_tree(sections: list[Section]) -> list[ResponseSectionTree]:
             unit=rules.get("unit"),
             min_value=_decimal_or_none(rules.get("min_value")),
             max_value=_decimal_or_none(rules.get("max_value")),
+            max_choices=f.max_choices,
+            is_card_title=bool(getattr(f, "is_card_title", False)),
             field_choices=[
                 ResponseFieldChoiceTree(
                     id=c.id,

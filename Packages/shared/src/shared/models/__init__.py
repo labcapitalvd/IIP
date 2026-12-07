@@ -29,6 +29,7 @@ from .forms import (
     FieldGroup,
     Form,
     Question,
+    QuestionLoopReference,
     Section,
     SectionType,
 )
@@ -95,6 +96,7 @@ __all__ = [
     "Field",
     "Form",
     "Question",
+    "QuestionLoopReference",
     "Section",
     "SectionType",
     # Grading

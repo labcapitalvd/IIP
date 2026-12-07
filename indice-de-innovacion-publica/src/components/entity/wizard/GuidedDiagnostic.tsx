@@ -5,6 +5,7 @@ import { useApp } from '../../../context/AppContext';
 import { useFormSubmission } from '../../../context/FormSubmissionContext';
 import { coreService } from '../../../services/coreService';
 import { EntityAssignment } from '../../../types';
+import { allQuestions } from '../../../utils/formTree';
 import { buildIndicatorRefs, progressOf, validateIndicator } from '../../../utils/guidedForm';
 import { SubmissionReviewModal } from '../SubmissionReviewModal';
 import { AnswersReport } from './AnswersReport';
@@ -127,7 +128,7 @@ export const GuidedDiagnostic: React.FC<Props> = ({ assignment, onExit, onSelect
 
   const handleNext = () => {
     if (!current) return;
-    const errs = validateIndicator(current.indicator, state);
+    const errs = validateIndicator(current.indicator, state, allQuestions(ctx.activeForm));
     ctx.setFormErrors(errs);
     if (Object.keys(errs).length) {
       requestAnimationFrame(() => (document.querySelector('[aria-invalid="true"]') as HTMLElement | null)?.focus?.() ?? undefined);

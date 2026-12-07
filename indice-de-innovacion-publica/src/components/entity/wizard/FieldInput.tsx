@@ -33,11 +33,12 @@ const Option: React.FC<{
   type: 'radio' | 'checkbox';
   name: string;
   checked: boolean;
+  disabled?: boolean;
   label: string;
   onChange: () => void;
-}> = ({ type, name, checked, label, onChange }) => (
-  <label className={optionBase}>
-    <input type={type} name={name} checked={checked} onChange={onChange} className="peer sr-only" />
+}> = ({ type, name, checked, disabled, label, onChange }) => (
+  <label className={`${optionBase} ${disabled ? 'opacity-50 cursor-not-allowed' : ''}`}>
+    <input type={type} name={name} checked={checked} disabled={disabled} onChange={onChange} className="peer sr-only" />
     <span
       aria-hidden="true"
       className={`flex h-5 w-5 shrink-0 items-center justify-center border-2 ${type === 'radio' ? 'rounded-full' : 'rounded-md'} ${
@@ -438,6 +439,7 @@ export const FieldInput: React.FC<FieldInputProps> = ({ field, value, onChange, 
     );
   } else if (type === 'multichoice') {
     const { choiceIds: selected, otherTexts } = unpackMultiChoice(value);
+    const maxChoices = field.max_choices ?? null;
     const emitMulti = (nextIds: string[], nextTexts: Record<string, string>) => {
       if (nextIds.length === 0) {
         onChange([]);
@@ -451,16 +453,25 @@ export const FieldInput: React.FC<FieldInputProps> = ({ field, value, onChange, 
     };
     control = (
       <div role="group" aria-label={field.label} className="space-y-2" {...a11y}>
+        {maxChoices != null && (
+          <div className="flex items-center justify-between text-xs text-iip-muted">
+            <span>Seleccione máximo {maxChoices} opciones</span>
+            <span className="font-mono font-semibold">{selected.length} / {maxChoices}</span>
+          </div>
+        )}
         {(field.choices ?? []).map((c) => {
           const on = selected.includes(c.id);
+          const atLimit = !on && maxChoices != null && selected.length >= maxChoices;
           return (
             <div key={c.id} className="space-y-1.5">
               <Option
                 type="checkbox"
                 name={`${domId}-${c.id}`}
                 checked={on}
+                disabled={atLimit}
                 label={c.label}
                 onChange={() => {
+                  if (!on && maxChoices != null && selected.length >= maxChoices) return;
                   const nextIds = on ? selected.filter((x) => x !== c.id) : [...selected, c.id];
                   emitMulti(nextIds, otherTexts);
                 }}
