@@ -8,6 +8,57 @@ import { FieldInput } from './FieldInput';
 
 type CardEntry = { id: string; title: string; answers: Record<string, any>; parent_id?: string | null };
 
+/** Lleva al campo con error: abre su ficha si está dentro de un bucle, hace scroll y le da el foco. */
+const goToError = (key: string) => {
+  const wrap = document.getElementById(`${key}-wrap`);
+  if (!wrap) return;
+  wrap.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const target = wrap.querySelector<HTMLElement>('input:not([type="hidden"]), textarea, select, button');
+  target?.focus({ preventScroll: true });
+};
+
+/**
+ * Resumen de errores del indicador (HU-31): cada mensaje es un enlace que lleva al campo.
+ * Las respuestas no se tocan; solo se navega hasta el dato que hay que corregir.
+ */
+const ErrorSummary: React.FC<{
+  errors: [string, string][];
+  entries: Record<string, CardEntry[]>;
+  onReveal: (entryIds: string[]) => void;
+}> = ({ errors, entries, onReveal }) => {
+  const entryIds = (Object.values(entries) as CardEntry[][]).flat().map((e) => e.id);
+  const open = (key: string) => {
+    const owner = entryIds.find((id) => key.startsWith(`${id}_`));
+    if (owner) onReveal([owner]);
+    // Espera a que la ficha se despliegue antes de llevar el foco.
+    requestAnimationFrame(() => requestAnimationFrame(() => goToError(key)));
+  };
+  return (
+    <div role="alert" aria-labelledby="err-summary-title" className="rounded-2xl border border-rose-200 bg-rose-50 p-4">
+      <p id="err-summary-title" className="flex items-center gap-2 text-sm font-extrabold text-rose-800">
+        <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+        Revise {errors.length === 1 ? 'el siguiente dato' : `los siguientes ${errors.length} datos`} antes de continuar:
+      </p>
+      <ul className="mt-2 list-disc space-y-1 pl-6 text-sm text-rose-800">
+        {errors.map(([key, msg]) => (
+          <li key={key}>
+            <a
+              href={`#${key}-wrap`}
+              onClick={(e) => {
+                e.preventDefault();
+                open(key);
+              }}
+              className="iip-focus rounded font-semibold underline underline-offset-2 hover:text-rose-950"
+            >
+              {msg}
+            </a>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+};
+
 /** Preguntas del indicador activo: simples y fichas repetibles (bucles, con o sin referencia a otra pregunta). */
 export const IndicatorForm: React.FC<{ indicator: FormSection }> = ({ indicator }) => {
   const {
@@ -117,8 +168,11 @@ export const IndicatorForm: React.FC<{ indicator: FormSection }> = ({ indicator 
       </p>
     );
 
+  const errorList = Object.entries(errors).filter(([, msg]) => Boolean(msg));
+
   return (
     <div className="space-y-8">
+      {errorList.length > 0 && <ErrorSummary errors={errorList} onReveal={(ids) => setOpenIds((prev) => new Set([...prev, ...ids]))} entries={cardEntries} />}
       {questions.map((q) => {
         const num = numbering[q.id];
         const required = visibleFields(q).some((f) => f.is_required);
@@ -151,7 +205,7 @@ export const IndicatorForm: React.FC<{ indicator: FormSection }> = ({ indicator 
               });
             }
             return (
-              <section key={q.id} className="space-y-3" aria-label={q.label}>
+              <section key={q.id} id={`${q.id}-wrap`} className="scroll-mt-24 space-y-3" aria-label={q.label}>
                 {statement}
                 {sourceLabels.length > 0 && (
                   <p className="text-sm text-sky-800">
@@ -175,7 +229,7 @@ export const IndicatorForm: React.FC<{ indicator: FormSection }> = ({ indicator 
           }
 
           return (
-            <section key={q.id} className="space-y-3" aria-label={q.label}>
+            <section key={q.id} id={`${q.id}-wrap`} className="scroll-mt-24 space-y-3" aria-label={q.label}>
               {statement}
               {loopError(q)}
               {mine.length === 0 ? (

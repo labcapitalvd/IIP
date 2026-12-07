@@ -28,6 +28,7 @@ from domain.services.errors import (
     SubmissionFormNotFoundError,
     SubmissionInvalidError,
 )
+from domain.services.numeric_rules import numeric_bounds, numeric_range_error
 from infrastructure.uow.Submission import SubmissionUoW
 from schemas.submissions import CardEntryAnswerIn, SubmissionItemIn
 
@@ -149,12 +150,14 @@ class SubmissionService:
 
         flat: list = []
         card_question: dict[int, UUID] = {}  # id(item) -> question_id de su tarjeta
+        card_title: dict[int, str] = {}  # id(item) -> nombre de su tarjeta (para los mensajes)
         for item in items:
             flat.append(item)
             if isinstance(item, CardEntryAnswerIn):
                 for child in item.answers:
                     flat.append(child)
                     card_question[id(child)] = item.question_id
+                    card_title[id(child)] = item.title
 
         field_ids = {i.field_id for i in flat}
         rows = (
@@ -206,6 +209,10 @@ class SubmissionService:
                         multi_file_groups.append(unique_file_ids)
                     for fid in unique_file_ids:
                         file_refs.append((fid, it.field_id))
+
+        if not as_draft:
+            # El borrador guarda lo escrito tal cual; las reglas se exigen al radicar.
+            await self._validate_numeric_ranges(session, flat, card_title)
 
         for it in flat:
             if isinstance(it, CardEntryAnswerIn):
@@ -350,6 +357,46 @@ class SubmissionService:
                     seen_hashes.add(fhash)
 
         await self._validate_links(uow, form_id, items, as_draft=as_draft)
+
+    @staticmethod
+    async def _validate_numeric_ranges(session, flat: list, card_title: dict[int, str]) -> None:
+        """
+        Mínimo y máximo de los campos numéricos (HU-31). Reúne todas las infracciones en un solo
+        422 para que la entidad las vea juntas, con el nombre del campo y, si aplica, de la ficha.
+        """
+        numeric = [it for it in flat if getattr(it, "type", None) == "numeric"]
+        if not numeric:
+            return
+        field_ids = {it.field_id for it in numeric}
+        labels = dict(
+            (await session.execute(select(Field.id, Field.label).where(Field.id.in_(field_ids)))).all()
+        )
+        rules: dict[UUID, dict[str, str | None]] = {fid: {} for fid in field_ids}
+        for fid, code, value in (
+            await session.execute(
+                select(FieldRule.field_id, RuleType.code, FieldRule.rule_value)
+                .join(RuleType, RuleType.id == FieldRule.rule_type_id)
+                .where(
+                    FieldRule.field_id.in_(field_ids),
+                    RuleType.code.in_(("min_value", "max_value", "unit")),
+                )
+            )
+        ).all():
+            rules[fid][code] = value
+
+        problems: list[str] = []
+        for it in numeric:
+            minimum, maximum, unit = numeric_bounds(rules[it.field_id])
+            msg = numeric_range_error(labels.get(it.field_id, str(it.field_id)), it.value, minimum, maximum, unit)
+            if msg:
+                title = card_title.get(id(it))
+                problems.append(f"{msg[:-1]} (ficha «{title}»)." if title else msg)
+        if problems:
+            shown = problems[:10]
+            more = len(problems) - len(shown)
+            raise SubmissionInvalidError(
+                " ".join(shown) + (f" Y {more} dato(s) más fuera de rango." if more else "")
+            )
 
     async def _validate_links(
         self,

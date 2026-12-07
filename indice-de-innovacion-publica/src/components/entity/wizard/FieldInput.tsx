@@ -532,7 +532,7 @@ export const FieldInput: React.FC<FieldInputProps> = ({ field, value, onChange, 
   const isGroup = type === 'boolean' || type === 'singlechoice' || type === 'multichoice';
 
   return (
-    <div>
+    <div id={`${domId}-wrap`} className="scroll-mt-24">
       {isGroup ? label : label && <label htmlFor={domId}>{label}</label>}
       {field.help_text && <p className="mb-2 text-xs text-iip-muted">{field.help_text}</p>}
       {control}

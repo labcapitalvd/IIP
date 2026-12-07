@@ -61,6 +61,24 @@ export const isFieldFilled = (f: FormField, v: unknown): boolean => {
   return true;
 };
 
+const formatNumber = (n: number) => n.toLocaleString('es-CO', { maximumFractionDigits: 4 });
+
+/**
+ * Regla de rango de un campo numérico (HU-31). Devuelve el mensaje de error o `null`.
+ * El mínimo por defecto es 0, igual que en el constructor y en el backend; el máximo es opcional.
+ * Un valor vacío no se evalúa aquí (eso lo decide la regla de obligatorio).
+ */
+export const numericRuleError = (f: FormField, v: unknown): string | null => {
+  if (f.field_type_code !== 'numeric' || !isFilled(v)) return null;
+  const n = typeof v === 'number' ? v : Number(String(v).replace(',', '.'));
+  if (!Number.isFinite(n)) return `«${f.label}» debe ser un número.`;
+  const unit = f.unit ? ` ${f.unit}` : '';
+  const min = f.min_value ?? 0;
+  if (n < min) return `«${f.label}» debe ser mayor o igual a ${formatNumber(min)}${unit}.`;
+  if (f.max_value != null && n > f.max_value) return `«${f.label}» debe ser menor o igual a ${formatNumber(f.max_value)}${unit}.`;
+  return null;
+};
+
 /** Componentes que la entidad debe responder (todos si aún no eligió). */
 export const selectedComponents = (form: IIPForm, selectedIds: string[] | null): FormSection[] =>
   selectedIds ? form.sections.filter((c) => selectedIds.includes(c.id)) : form.sections;
@@ -210,6 +228,9 @@ export const validateIndicator = (
             errors[`${entry.id}_${f.id}`] = `No es posible seleccionar más de ${f.max_choices} opciones. Por favor, revise su selección.`;
           } else if ((f.is_required || isFilled(val)) && !isFieldFilled(f, val)) {
             errors[`${entry.id}_${f.id}`] = `«${f.label}» es obligatorio en la ficha #${i + 1}.`;
+          } else {
+            const ruleErr = numericRuleError(f, val);
+            if (ruleErr) errors[`${entry.id}_${f.id}`] = `${ruleErr.slice(0, -1)} (ficha #${i + 1}).`;
           }
         });
       });
@@ -222,6 +243,9 @@ export const validateIndicator = (
           errors[f.id] = `No es posible seleccionar más de ${f.max_choices} opciones. Por favor, revise su selección.`;
         } else if ((f.is_required || isFilled(val)) && !isFieldFilled(f, val)) {
           errors[f.id] = `«${f.label}» es obligatorio.`;
+        } else {
+          const ruleErr = numericRuleError(f, val);
+          if (ruleErr) errors[f.id] = ruleErr;
         }
       });
     }
