@@ -236,6 +236,7 @@ export interface FormField {
   min_value?: number;
   max_value?: number;
   max_choices?: number | null;
+  is_card_title?: boolean;
   choices?: FieldChoice[];
 }
 
@@ -451,6 +452,7 @@ export interface FieldTree {
   min_value?: number | null;
   max_value?: number | null;
   max_choices?: number | null;
+  is_card_title?: boolean;
   field_choices: FieldChoiceTree[];
 }
 

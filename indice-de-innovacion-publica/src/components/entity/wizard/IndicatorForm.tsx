@@ -76,14 +76,13 @@ export const IndicatorForm: React.FC<{ indicator: FormSection }> = ({ indicator 
             <ChevronDown className={`h-4 w-4 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
           </button>
           <span className="shrink-0 text-sm font-bold text-iip-muted">{i + 1}.</span>
-          <input
-            type="text"
-            value={entry.title}
-            aria-label={`Nombre del registro ${i + 1}`}
-            onChange={(e) => setCardEntryTitle(q.id, entry.id, e.target.value)}
-            placeholder={fallback}
-            className="iip-focus min-w-0 flex-1 rounded-lg border border-transparent bg-transparent px-2 py-1 text-[15px] font-bold text-iip-ink hover:border-iip-line"
-          />
+          <button
+            type="button"
+            onClick={() => toggle(entry.id)}
+            className="iip-focus min-w-0 flex-1 truncate rounded-lg px-2 py-1 text-left text-[15px] font-bold text-iip-ink"
+          >
+            {entry.title || fallback}
+          </button>
           {errCount > 0 && !open && <span className="shrink-0 rounded-lg bg-rose-50 px-2 py-0.5 text-xs font-semibold text-rose-700">{errCount} pendiente(s)</span>}
           {reference && <span className="hidden shrink-0 rounded-lg border border-sky-200 bg-sky-50 px-2 py-0.5 text-xs font-semibold text-sky-800 sm:inline">Ref.: {reference}</span>}
           {canRemove && (

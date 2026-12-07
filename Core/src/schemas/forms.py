@@ -117,6 +117,10 @@ class CreateFieldRequest(BaseSchema):
         le=100,
         description="Solo para campos `multi_choice`: máximo de opciones seleccionables (HU-05 / HU-08)",
     )
+    is_card_title: bool = Field(
+        default=False,
+        description="Si es True en un bucle, el valor de este campo da título a la tarjeta.",
+    )
     field_choices: list["CreateFieldChoiceRequest"] = Field(
         default_factory=list,
         description="Opciones del campo (solo aplica a tipos de selección)",
@@ -413,6 +417,7 @@ class ResponseFieldTree(UuidSchema):
     min_value: float | None = None
     max_value: float | None = None
     max_choices: int | None = None
+    is_card_title: bool = False
     field_choices: list[ResponseFieldChoiceTree] = Field(default_factory=list)
 
 

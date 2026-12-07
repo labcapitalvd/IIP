@@ -253,6 +253,7 @@ def _section_tree(sections: list[Section]) -> list[ResponseSectionTree]:
             min_value=_decimal_or_none(rules.get("min_value")),
             max_value=_decimal_or_none(rules.get("max_value")),
             max_choices=f.max_choices,
+            is_card_title=bool(getattr(f, "is_card_title", False)),
             field_choices=[
                 ResponseFieldChoiceTree(
                     id=c.id,

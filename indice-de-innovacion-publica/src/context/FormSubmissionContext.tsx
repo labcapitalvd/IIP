@@ -359,12 +359,24 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode }> = (
   }, []);
 
   const setCardEntryFieldValue = useCallback((questionId: string, entryId: string, fieldId: string, value: any) => {
+    const q = allQuestions(activeForm).find((x) => x.id === questionId);
+    const titleField = q?.card_template.field_groups
+      .flatMap((g) => g.fields)
+      .find((f) => f.is_card_title);
+    const isTitleField = titleField?.id === fieldId;
+
     setCardEntries((prev) => {
       const current = prev[questionId] || [];
-      const updated = current.map((item) => {
+      const updated = current.map((item, idx) => {
         if (item.id === entryId) {
+          const nextTitle = isTitleField
+            ? (typeof value === 'string' && value.trim()
+                ? value.trim()
+                : `Iniciativa de Innovación #${idx + 1}`)
+            : item.title;
           return {
             ...item,
+            title: nextTitle,
             answers: {
               ...item.answers,
               [fieldId]: value,
@@ -383,7 +395,7 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode }> = (
       delete next[`${entryId}_${fieldId}`];
       return next;
     });
-  }, []);
+  }, [activeForm]);
 
   const setCardEntryTitle = useCallback((questionId: string, entryId: string, title: string) => {
     setCardEntries((prev) => {

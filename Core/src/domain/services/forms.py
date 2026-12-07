@@ -538,6 +538,7 @@ class FormService:
             required=field_data.required,
             display_order=field_data.display_order,
             max_choices=field_data.max_choices if field_type.code == "multi_choice" else None,
+            is_card_title=bool(field_data.is_card_title) if field_type.code == "text" else False,
             field_type=field_type,
         )
 

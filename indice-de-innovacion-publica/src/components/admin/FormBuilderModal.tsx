@@ -1353,6 +1353,7 @@ const QuestionEditor: React.FC<{
                               max_file_size: t === 'file' ? (f.max_file_size ?? DEFAULT_MAX_FILE_SIZE) : undefined,
                               max_files: t === 'file' ? (f.max_files ?? DEFAULT_MAX_FILES) : undefined,
                               min_value: t === 'numeric' ? (f.min_value ?? 0) : undefined,
+                              is_card_title: t === 'text' ? Boolean(f.is_card_title) : false,
                             });
                           }}
                         >
@@ -1372,6 +1373,27 @@ const QuestionEditor: React.FC<{
                           />
                           Obligatorio
                         </label>
+                        {f.field_type_code === 'text' && (
+                          <label className="flex items-center gap-1.5 text-[11px] text-slate-700 font-medium">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(f.is_card_title)}
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                setFields(
+                                  fields.map((item) =>
+                                    item.id === f.id
+                                      ? { ...item, is_card_title: checked }
+                                      : checked
+                                        ? { ...item, is_card_title: false }
+                                        : item
+                                  )
+                                );
+                              }}
+                            />
+                            Título de tarjeta
+                          </label>
+                        )}
                         <button
                           type="button"
                           disabled={fields.length <= 1}

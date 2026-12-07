@@ -104,7 +104,7 @@ export const newQuestion = (kind: QuestionKind, n: number): FormQuestion => {
   const code = `Q${n}`;
   const base = { id: uid('q'), code, label: '', help_text: '', question_kind: kind, is_required: true, depends_on: null as FormQuestion['depends_on'] };
   if (kind === 'loop') {
-    return { ...base, card_template: emptyCard(code, 'Detalle', [newField(1, 'text', '')], true) };
+    return { ...base, card_template: emptyCard(code, 'Detalle', [{ ...newField(1, 'text', ''), is_card_title: true }], true) };
   }
   if (kind === 'share_info') {
     // «Brindar información»: respuesta Sí/No + soporte (archivo) siempre obligatorio.
@@ -663,6 +663,7 @@ export const toCreateFormRequest = (form: IIPForm) => {
             min_value: f.field_type_code === 'numeric' ? (f.min_value ?? 0) : null,
             max_value: f.field_type_code === 'numeric' ? (f.max_value ?? null) : null,
             max_choices: f.field_type_code === 'multichoice' ? (f.max_choices ?? null) : null,
+            is_card_title: f.field_type_code === 'text' ? Boolean(f.is_card_title) : false,
             field_choices: (f.choices ?? []).map((c, ci) => ({
               code: c.code,
               label: c.label,
@@ -740,6 +741,7 @@ export const fromFormTree = (tree: FormTree): IIPForm => {
       min_value: type === 'numeric' ? (f.min_value ?? 0) : undefined,
       max_value: type === 'numeric' ? (f.max_value ?? undefined) : undefined,
       max_choices: type === 'multichoice' ? (f.max_choices ?? null) : undefined,
+      is_card_title: type === 'text' ? Boolean(f.is_card_title) : false,
     };
   };
 
