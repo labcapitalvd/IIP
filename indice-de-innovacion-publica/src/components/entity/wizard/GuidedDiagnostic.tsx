@@ -108,11 +108,16 @@ export const GuidedDiagnostic: React.FC<Props> = ({ assignment, onExit, onSelect
 
   const componentNumber = useCallback((id: string) => rawForm.sections.findIndex((c) => c.id === id) + 1, [rawForm]);
 
+  /**
+   * Va a un indicador. Con `showErrors` (desde la revisión) muestra de una vez lo que falta
+   * o incumple las reglas, en vez de esperar a «Siguiente».
+   */
   const go = useCallback(
-    (i: number) => {
+    (i: number, showErrors = false) => {
       const next = Math.max(0, Math.min(i, refs.length - 1));
       setIndex(next);
-      ctx.setFormErrors({});
+      const errs = showErrors && refs[next] ? validateIndicator(refs[next].indicator, state, allQuestions(ctx.activeForm)) : {};
+      ctx.setFormErrors(errs);
       setStage('fill');
       try {
         localStorage.setItem(posKey(assignment.id), String(next));
@@ -123,7 +128,7 @@ export const GuidedDiagnostic: React.FC<Props> = ({ assignment, onExit, onSelect
       requestAnimationFrame(() => headingRef.current?.focus());
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [refs.length, assignment.id]
+    [refs, state, assignment.id]
   );
 
   const handleNext = () => {
@@ -230,7 +235,7 @@ export const GuidedDiagnostic: React.FC<Props> = ({ assignment, onExit, onSelect
           ))}
 
         {effectiveStage === 'review' && (
-          <ReviewStep refs={refs} state={state} componentNumber={componentNumber} onEdit={go} onBack={() => go(safeIndex)} onSubmit={() => setShowReviewModal(true)} />
+          <ReviewStep refs={refs} state={state} componentNumber={componentNumber} onEdit={(i) => go(i, true)} onBack={() => go(safeIndex)} onSubmit={() => setShowReviewModal(true)} />
         )}
 
         {effectiveStage === 'done' && (
