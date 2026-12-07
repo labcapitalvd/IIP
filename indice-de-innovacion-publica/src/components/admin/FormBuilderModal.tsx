@@ -472,11 +472,63 @@ const QuestionEditor: React.FC<{
     value: boolean | string;
   } | null>(null);
 
+  const [depError, setDepError] = useState<string | null>(null);
+
+  const depDependsOnQuestion = (startId: string, visiting = new Set<string>()): boolean => {
+    if (startId === question.id) return true;
+    if (visiting.has(startId)) return false;
+    visiting.add(startId);
+    const node = questionById.get(startId);
+    if (!node) return false;
+    for (const d of questionDeps(node)) {
+      if (depDependsOnQuestion(d.question_id, visiting)) return true;
+    }
+    return false;
+  };
+
   const isDepCandidate = (item: FormQuestion) => {
     if (item.id === question.id) return false;
     const k = kindOf(item);
-    return k === 'boolean' || k === 'single_choice' || k === 'multi_choice';
+    if (k !== 'boolean' && k !== 'single_choice' && k !== 'multi_choice') return false;
+    return !depDependsOnQuestion(item.id);
   };
+
+  const validateDepCandidate = (
+    rule: { question_id: string; value: boolean | string },
+    mode: 'AND' | 'OR',
+    editIdx: number | null
+  ): string | null => {
+    if (depDependsOnQuestion(rule.question_id)) {
+      return 'Esta dependencia formaría un ciclo (la pregunta origen ya depende de esta).';
+    }
+    const pq = questionById.get(rule.question_id);
+    const pk = pq ? kindOf(pq) : 'boolean';
+    const others = deps.filter((_, idx) => idx !== editIdx);
+    const sameQ = others.filter((d) => d.question_id === rule.question_id);
+    if (pk === 'boolean' && sameQ.length > 0) {
+      return 'Una pregunta Sí/No solo puede usarse una vez en las dependencias de esta pregunta.';
+    }
+    if (pk === 'single_choice' && mode === 'AND' && sameQ.length > 0) {
+      return 'En modo AND no puede exigir dos opciones distintas de la misma pregunta de selección única (use OR si desea cualquiera de ellas).';
+    }
+    if (sameQ.some((d) => String(d.value) === String(rule.value))) {
+      return 'Ya existe una regla idéntica para esa pregunta y valor.';
+    }
+    return null;
+  };
+
+  const hasMoreValidDeps = useMemo(() => {
+    return formQuestions.some((item) => {
+      if (!isDepCandidate(item)) return false;
+      const pk = kindOf(item);
+      if (pk === 'boolean') return !deps.some((d) => d.question_id === item.id);
+      const choices = questionFields(item)[0]?.choices ?? [];
+      if (pk === 'single_choice' && depMode === 'AND' && deps.some((d) => d.question_id === item.id)) {
+        return false;
+      }
+      return choices.some((ch) => !deps.some((d) => d.question_id === item.id && String(d.value) === ch.code));
+    });
+  }, [formQuestions, deps, depMode, question.id]);
 
   const openDepPicker = (editIdx: number | null) => {
     if (editIdx !== null && deps[editIdx]) {
@@ -525,11 +577,18 @@ const QuestionEditor: React.FC<{
     const f0 = questionFields(firstValid)[0];
     const defaultVal: boolean | string =
       fk === 'boolean' ? true : (f0?.choices?.[0]?.code ?? '');
+    setDepError(null);
     setDepPicker({ editIdx: null, compIdx: cIdx, varIdx: vIdx, indIdx: iIdx, qId: firstValid.id, value: defaultVal });
   };
 
   const saveDepPicker = () => {
     if (!depPicker || !depPicker.qId) return;
+    const err = validateDepCandidate({ question_id: depPicker.qId, value: depPicker.value }, depMode, depPicker.editIdx);
+    if (err) {
+      setDepError(err);
+      return;
+    }
+    setDepError(null);
     const parentQ = questionById.get(depPicker.qId);
     const pField = parentQ ? questionFields(parentQ)[0] : undefined;
     const nextRule: QuestionDependency = {
@@ -595,6 +654,10 @@ const QuestionEditor: React.FC<{
 
   const saveLoopPicker = () => {
     if (!loopPicker || !loopPicker.sourceId) return;
+    if (!sources.some((s) => s.id === loopPicker.sourceId)) {
+      setLoopPicker(null);
+      return;
+    }
     const srcQ = questionById.get(loopPicker.sourceId);
     const condField = srcQ
       ? questionFields(srcQ).find((f) => f.id === loopPicker.condFieldId)
@@ -653,10 +716,11 @@ const QuestionEditor: React.FC<{
       weight: question.weight,
       grading_guide: question.grading_guide,
       is_required: question.is_required,
-      depends_on:
-        question.depends_on ??
-        (next === 'loop' && parents.length ? { question_id: parents[parents.length - 1].id, value: true } : null),
+      depends_on: question.depends_on ?? null,
+      dependencies: question.dependencies ?? [],
+      dependency_mode: question.dependency_mode ?? 'AND',
       source_question_id: next === 'loop' ? (question.source_question_id ?? null) : null,
+      loop_references: next === 'loop' ? (question.loop_references ?? []) : [],
     });
   };
 
@@ -771,6 +835,7 @@ const QuestionEditor: React.FC<{
           )}
 
           {/* Condiciones de visibilidad (Dependencias múltiples y extensibles) */}
+          {(deps.length > 0 || hasMoreValidDeps) && (
           <div className="p-3 rounded-xl bg-white border border-amber-200 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-[11px] font-bold text-amber-800">
@@ -786,13 +851,17 @@ const QuestionEditor: React.FC<{
                   <select
                     className={`${inputCls} !w-auto !py-1 text-[11px] font-semibold`}
                     value={depMode}
-                    onChange={(e) => onChange({ ...question, dependency_mode: e.target.value as 'AND' | 'OR' })}
+                    onChange={(e) => {
+                      const nextMode = e.target.value as 'AND' | 'OR';
+                      setDepError(null);
+                      onChange({ ...question, dependency_mode: nextMode });
+                    }}
                   >
                     <option value="AND">Cumplir todas (AND)</option>
                     <option value="OR">Cumplir cualquiera (OR)</option>
                   </select>
                 )}
-                {formQuestions.some(isDepCandidate) && (
+                {hasMoreValidDeps && (
                   <button
                     type="button"
                     onClick={() => openDepPicker(null)}
@@ -803,6 +872,11 @@ const QuestionEditor: React.FC<{
                 )}
               </div>
             </div>
+            {depError && (
+              <p className="text-[11px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
+                {depError}
+              </p>
+            )}
 
             {deps.length > 0 && (
               <div className="space-y-1.5">
@@ -1040,10 +1114,12 @@ const QuestionEditor: React.FC<{
               );
             })()}
           </div>
+          )}
 
           {isLoop && (
             <div className="space-y-3">
 
+              {(loopRefs.length > 0 || sources.length > 0) && (
               <div className="p-3 rounded-xl bg-white border border-sky-200 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-[11px] font-bold text-sky-800">
@@ -1243,6 +1319,7 @@ const QuestionEditor: React.FC<{
                   );
                 })()}
               </div>
+              )}
 
               <div className="space-y-2">
                 <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-700">
@@ -1517,10 +1594,6 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({ isOpen, onCl
 
   const addQuestion = (kind: QuestionKind) => {
     const q = newQuestion(kind, questions.length + 1);
-    if (kind === 'loop') {
-      const lastBool = [...questions].reverse().find((p) => kindOf(p) === 'boolean');
-      q.depends_on = lastBool ? { question_id: lastBool.id, value: true } : null;
-    }
     patchQuestions((qs) => qs.push(q));
   };
 

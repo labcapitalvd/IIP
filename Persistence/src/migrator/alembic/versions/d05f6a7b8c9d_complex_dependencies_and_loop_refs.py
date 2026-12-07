@@ -20,7 +20,13 @@ depends_on: Union[str, Sequence[str], None] = None
 def upgrade() -> None:
     op.create_table(
         "question_loop_references",
-        sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True, nullable=False),
+        sa.Column(
+            "id",
+            postgresql.UUID(as_uuid=True),
+            primary_key=True,
+            nullable=False,
+            server_default=sa.text("gen_random_uuid()"),
+        ),
         sa.Column("question_id", postgresql.UUID(as_uuid=True), nullable=False),
         sa.Column("source_question_id", postgresql.UUID(as_uuid=True), nullable=False),
         sa.Column("display_order", sa.Integer(), nullable=False, server_default="0"),

@@ -197,8 +197,18 @@ export const getIndicators = (variable: FormSection): FormSection[] => variable.
 export const allIndicators = (form: IIPForm): FormSection[] =>
   form.sections.flatMap((c) => getVariables(c).flatMap(getIndicators));
 
-/** Todas las preguntas del formulario (de todos los indicadores), en orden. */
-export const allQuestions = (form: IIPForm): FormQuestion[] => allIndicators(form).flatMap((i) => i.questions ?? []);
+/** Todas las preguntas del formulario (soporta árbol C→V→I→Q y árbol aplanado por flattenForEntity). */
+export const allQuestions = (form: IIPForm): FormQuestion[] => {
+  const out: FormQuestion[] = [];
+  const walk = (secs: FormSection[]) => {
+    for (const s of secs) {
+      if (s.questions?.length) out.push(...s.questions);
+      if (s.children?.length) walk(s.children);
+    }
+  };
+  walk(form.sections ?? []);
+  return out;
+};
 
 export interface SourceCandidate {
   id: string;
@@ -426,6 +436,20 @@ export const findFormIssue = (form: IIPForm): FormIssue | null => {
     };
     return dfs(start);
   };
+  const hasDepCycle = (start: FormQuestion): boolean => {
+    const visiting = new Set<string>();
+    const dfs = (node: FormQuestion): boolean => {
+      if (visiting.has(node.id)) return true;
+      visiting.add(node.id);
+      for (const dep of questionDeps(node)) {
+        const parent = byId.get(dep.question_id);
+        if (parent && dfs(parent)) return true;
+      }
+      visiting.delete(node.id);
+      return false;
+    };
+    return dfs(start);
+  };
   if (!form.sections.length) return { message: 'El formulario necesita al menos un componente.', c: 0, v: null, i: null };
   const labelOk = (s: string | undefined | null) => !!s && s.trim().length > 0 && s.length <= 255;
   for (const [ci, c] of form.sections.entries()) {
@@ -457,11 +481,27 @@ export const findFormIssue = (form: IIPForm): FormIssue | null => {
           const kind = kindOf(q);
           const fields = questionFields(q);
           const deps = questionDeps(q);
+          const depMode = q.dependency_mode ?? 'AND';
+          const seenDepPairs = new Set<string>();
+          const seenBoolOrSingle = new Set<string>();
           for (const dep of deps) {
             const parent = byId.get(dep.question_id);
             if (!parent || parent.id === q.id) {
               return at(`${qn}: la pregunta origen de la dependencia no existe o es la misma pregunta.`, q.id);
             }
+            const pk = kindOf(parent);
+            const pairKey = `${dep.question_id}::${String(dep.value)}`;
+            if (seenDepPairs.has(pairKey)) {
+              return at(`${qn}: tiene reglas de dependencia duplicadas sobre la misma pregunta y valor.`, q.id);
+            }
+            seenDepPairs.add(pairKey);
+            if ((pk === 'boolean' || (pk === 'single_choice' && depMode === 'AND')) && seenBoolOrSingle.has(dep.question_id)) {
+              return at(`${qn}: no puede combinar múltiples condiciones sobre la misma pregunta (${pk === 'boolean' ? 'Sí/No' : 'selección única en modo AND'}).`, q.id);
+            }
+            seenBoolOrSingle.add(dep.question_id);
+          }
+          if (deps.length > 0 && hasDepCycle(q)) {
+            return at(`${qn}: las dependencias de visibilidad forman un ciclo.`, q.id);
           }
           if (kind === 'loop') {
             const refs = questionLoopRefs(q);

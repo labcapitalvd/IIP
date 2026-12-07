@@ -172,6 +172,74 @@ class TestMultipleDependencies(unittest.IsolatedAsyncioTestCase):
                 all_built=[(q_single, _dummy_q_req("Q_S", is_loop=False)), (q_target, req_target)],
             )
 
+    async def test_duplicate_and_contradictory_dependencies_rejected(self) -> None:
+        svc = FormService()
+        uow = MagicMock()
+        uow.session = MagicMock()
+        uow.relational_operators.get_by_code = AsyncMock(return_value=SimpleNamespace(id=uuid4(), code="eq"))
+
+        f_bool = _make_choice_field("fb", "boolean", [])
+        q_bool = _make_loop_q("Q_B", fields=[f_bool])
+        q_target = _make_loop_q("Q_T", fields=[_make_choice_field("ft", "text", [])])
+        req_dup_bool = _dummy_q_req(
+            "Q_T",
+            is_loop=False,
+            dependency_mode="AND",
+            dependencies=[
+                QuestionDependencyRequest(question_code="Q_B", expected_value=True),
+                QuestionDependencyRequest(question_code="Q_B", expected_value=False),
+            ],
+        )
+        with self.assertRaises(QuestionDependencyError):
+            await svc._create_dependencies(
+                uow,
+                [(req_dup_bool, q_target, {"Q_B": q_bool})],
+                all_built=[(q_bool, _dummy_q_req("Q_B", is_loop=False)), (q_target, req_dup_bool)],
+            )
+
+        f_single = _make_choice_field("fs", "single_choice", ["A", "B"])
+        q_single = _make_loop_q("Q_S", fields=[f_single])
+        req_and_single = _dummy_q_req(
+            "Q_T",
+            is_loop=False,
+            dependency_mode="AND",
+            dependencies=[
+                QuestionDependencyRequest(question_code="Q_S", expected_value="A"),
+                QuestionDependencyRequest(question_code="Q_S", expected_value="B"),
+            ],
+        )
+        with self.assertRaises(QuestionDependencyError):
+            await svc._create_dependencies(
+                uow,
+                [(req_and_single, q_target, {"Q_S": q_single})],
+                all_built=[(q_single, _dummy_q_req("Q_S", is_loop=False)), (q_target, req_and_single)],
+            )
+
+    async def test_circular_visibility_dependencies_rejected(self) -> None:
+        svc = FormService()
+        uow = MagicMock()
+        uow.session = MagicMock()
+        uow.relational_operators.get_by_code = AsyncMock(return_value=SimpleNamespace(id=uuid4(), code="eq"))
+
+        q_a = _make_loop_q("Q_A", fields=[_make_choice_field("fa", "single_choice", ["1"])])
+        q_b = _make_loop_q("Q_B", fields=[_make_choice_field("fb", "single_choice", ["1"])])
+        req_a = _dummy_q_req(
+            "Q_A",
+            is_loop=False,
+            dependencies=[QuestionDependencyRequest(question_code="Q_B", expected_value="1")],
+        )
+        req_b = _dummy_q_req(
+            "Q_B",
+            is_loop=False,
+            dependencies=[QuestionDependencyRequest(question_code="Q_A", expected_value="1")],
+        )
+        with self.assertRaises(QuestionDependencyError):
+            await svc._create_dependencies(
+                uow,
+                [(req_a, q_a, {"Q_A": q_a, "Q_B": q_b}), (req_b, q_b, {"Q_A": q_a, "Q_B": q_b})],
+                all_built=[(q_a, req_a), (q_b, req_b)],
+            )
+
 
 class TestSubmissionValidation(unittest.IsolatedAsyncioTestCase):
     async def test_hu09_condition_mismatch_rejected(self) -> None:

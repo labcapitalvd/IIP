@@ -380,6 +380,7 @@ class FormService:
 
                 uow.session.add(
                     QuestionLoopReference(
+                        id=uuid4(),
                         question_id=question.id,
                         source_question_id=source.id,
                         display_order=idx,
@@ -690,12 +691,21 @@ class FormService:
         for q, _ in all_built or []:
             global_by_code.setdefault(q.code, []).append(q)
 
+        dep_parents_of: dict[int, list[Question]] = {}
         for qdata, question, by_code in pending:
             deps = list(qdata.dependencies or [])
             if not deps and qdata.depends_on:
                 deps = [qdata.depends_on]
 
+            seen_pairs: set[tuple[str, str]] = set()
+            seen_single_or_bool: set[str] = set()
             for dep in deps:
+                pair_key = (dep.question_code, repr(dep.expected_value))
+                if pair_key in seen_pairs:
+                    raise QuestionDependencyError(
+                        f"Question '{qdata.code}': duplicate dependency on '{dep.question_code}' with same value."
+                    )
+                seen_pairs.add(pair_key)
                 parent = by_code.get(dep.question_code)
                 if parent is None:
                     candidates = global_by_code.get(dep.question_code, [])
@@ -727,6 +737,13 @@ class FormService:
                     )
 
                 ftype = parent_field.field_type.code
+                if (ftype == "boolean" or (ftype == "single_choice" and qdata.dependency_mode == "AND")):
+                    if dep.question_code in seen_single_or_bool:
+                        raise QuestionDependencyError(
+                            f"Question '{qdata.code}': multiple dependencies on '{dep.question_code}' "
+                            f"are not valid for '{ftype}' in '{qdata.dependency_mode}' mode."
+                        )
+                    seen_single_or_bool.add(dep.question_code)
                 if ftype == "boolean":
                     if not isinstance(dep.expected_value, bool):
                         raise QuestionDependencyError(
@@ -749,6 +766,11 @@ class FormService:
                         "which is not supported for dependencies."
                     )
 
+                if parent is question:
+                    raise QuestionDependencyError(
+                        f"Question '{qdata.code}' cannot depend on itself."
+                    )
+                dep_parents_of.setdefault(id(question), []).append(parent)
                 for group in question.card_template.field_groups:
                     for target in group.fields:
                         uow.session.add(
@@ -759,6 +781,28 @@ class FormService:
                                 expected_value={"value": dep.expected_value},
                             )
                         )
+
+        visiting: set[int] = set()
+        visited: set[int] = set()
+
+        def has_dep_cycle(qid: int) -> bool:
+            if qid in visiting:
+                return True
+            if qid in visited:
+                return False
+            visiting.add(qid)
+            for p in dep_parents_of.get(qid, ()):
+                if has_dep_cycle(id(p)):
+                    return True
+            visiting.remove(qid)
+            visited.add(qid)
+            return False
+
+        for qdata, question, _ in pending:
+            if has_dep_cycle(id(question)):
+                raise QuestionDependencyError(
+                    f"Question '{qdata.code}' has a circular chain of visibility dependencies."
+                )
 
     def _build_field_choice(self, choice_data: CreateFieldChoiceRequest) -> FieldChoice:
         choice = FieldChoice(
