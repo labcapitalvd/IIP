@@ -5,6 +5,7 @@ from shared.models import (
     CardTemplate,
     Field,
     FieldChoice,
+    FieldDependency,
     FieldGroup,
     FieldRule,
     FileType,
@@ -80,10 +81,13 @@ class FormRepository(BaseRepository[Form]):
             .options(
                 selectinload(Section.type),
                 selectinload(Section.questions).selectinload(Question.criteria),
+                selectinload(Section.questions).selectinload(Question.loop_references),
                 fields.selectinload(Field.field_type),
                 fields.selectinload(Field.field_choices).selectinload(FieldChoice.text_input),
                 fields.selectinload(Field.field_rules).selectinload(FieldRule.rule),
-                fields.selectinload(Field.dependencies_triggered_by_others),
+                fields.selectinload(Field.dependencies_triggered_by_others).selectinload(
+                    FieldDependency.operator_type
+                ),
             )
             .order_by(Section.display_order)
         )

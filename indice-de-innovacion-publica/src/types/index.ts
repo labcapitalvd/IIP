@@ -235,6 +235,8 @@ export interface FormField {
   max_files?: number;
   min_value?: number;
   max_value?: number;
+  max_choices?: number | null;
+  is_card_title?: boolean;
   choices?: FieldChoice[];
 }
 
@@ -265,11 +267,23 @@ export interface CardTemplate {
  */
 export type QuestionKind = 'text' | 'numeric' | 'single_choice' | 'multi_choice' | 'boolean' | 'file' | 'loop' | 'share_info';
 
+export interface FormLoopReference {
+  id?: string;
+  source_question_id: string;
+  display_order?: number;
+  condition_field_id?: string | null;
+  condition_choice_id?: string | null;
+  condition_value?: string | null;
+}
+
 export interface QuestionDependency {
-  /** id de la pregunta Sí/No de la que depende (mismo indicador). */
+  /** id de la pregunta de la que depende. */
   question_id: string;
-  /** Valor de esa pregunta que habilita el bucle (Sí = true). */
-  value: boolean;
+  /** Campo específico de la pregunta padre (opcional; por defecto el primero). */
+  field_id?: string | null;
+  operator_code?: string;
+  /** Valor esperado: boolean (Sí/No), código de opción (singlechoice) o código(s) (multichoice). */
+  value: boolean | string | string[];
 }
 
 export interface FormQuestion {
@@ -282,15 +296,18 @@ export interface FormQuestion {
   question_kind?: QuestionKind;
   is_required?: boolean;
   depends_on?: QuestionDependency | null;
+  dependencies?: QuestionDependency[];
+  dependency_mode?: 'AND' | 'OR';
   /** Peso en la calificación manual (puntos sobre 100 en todo el formulario). */
   weight?: number;
   /** Guía para el calificador: qué verificar para puntuar esta pregunta. */
   grading_guide?: string;
   /**
-   * Solo preguntas bucle: id de otra pregunta bucle (de cualquier componente) de cuyas tarjetas
-   * cuelgan las de esta. Cada tarjeta se refiere a una tarjeta de la pregunta origen.
+   * Compatibilidad: primera pregunta bucle origen. Preferir `loop_references`.
    */
   source_question_id?: string | null;
+  /** N preguntas bucle origen con filtro opcional por campo interno (HU-01 + HU-09). */
+  loop_references?: FormLoopReference[];
   card_template: CardTemplate;
 }
 
@@ -434,7 +451,25 @@ export interface FieldTree {
   unit?: string | null;
   min_value?: number | null;
   max_value?: number | null;
+  max_choices?: number | null;
+  is_card_title?: boolean;
   field_choices: FieldChoiceTree[];
+}
+
+export interface LoopReferenceTree {
+  id: string;
+  source_question_id: string;
+  display_order: number;
+  condition_field_id?: string | null;
+  condition_choice_id?: string | null;
+  condition_value?: string | null;
+}
+
+export interface QuestionDependencyTree {
+  question_id: string;
+  field_id?: string | null;
+  operator_code?: string;
+  expected_value: boolean | string | string[];
 }
 
 export interface QuestionTree {
@@ -449,7 +484,10 @@ export interface QuestionTree {
   weight?: number;
   grading_guide?: string | null;
   source_question_id?: string | null;
-  depends_on: { question_id: string; expected_value: boolean } | null;
+  loop_references?: LoopReferenceTree[];
+  depends_on: QuestionDependencyTree | null;
+  dependencies?: QuestionDependencyTree[];
+  dependency_mode?: 'AND' | 'OR';
   card_template: {
     id: string;
     code: string;

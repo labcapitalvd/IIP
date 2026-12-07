@@ -1,11 +1,21 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { IIPForm, FormSection, FormQuestion, FormField, QuestionKind, FileTypeInfo } from '../../types';
+import {
+  IIPForm,
+  FormLoopReference,
+  FormSection,
+  FormQuestion,
+  FormField,
+  QuestionDependency,
+  QuestionKind,
+  FileTypeInfo,
+} from '../../types';
 import { coreService } from '../../services/coreService';
 import {
   X,
   Loader2,
   Plus,
   Trash2,
+  Pencil,
   AlertCircle,
   ChevronUp,
   ChevronDown,
@@ -22,6 +32,7 @@ import {
   LOOP_FIELD_KINDS,
   QUESTION_KINDS,
   TARGET_WEIGHT,
+  allQuestions,
   distributeWeightsEvenly,
   formWeight,
   formatWeight,
@@ -30,6 +41,8 @@ import {
   isChoiceType,
   parseExtensionsInput,
   kindOf,
+  questionDeps,
+  questionLoopRefs,
   newChoice,
   newField,
   newComponent,
@@ -349,7 +362,31 @@ const FieldTypeExtras: React.FC<{
   onChange: (updates: Partial<FormField>) => void;
 }> = ({ field, onChange }) => {
   if (field.field_type_code === 'file') return <FileExtras field={field} onChange={onChange} />;
-  if (isChoiceType(field.field_type_code)) return <ChoicesEditor field={field} onChange={onChange} />;
+  if (isChoiceType(field.field_type_code))
+    return (
+      <div className="space-y-2">
+        {field.field_type_code === 'multichoice' && (
+          <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+            <label className="text-[11px] font-semibold text-slate-700">
+              Máx. opciones seleccionables (opcional):
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={100}
+              className={`${inputCls} !w-24`}
+              placeholder="Sin límite"
+              value={field.max_choices ?? ''}
+              onChange={(e) => {
+                const raw = e.target.value;
+                onChange({ max_choices: raw === '' ? null : Math.max(1, Math.floor(Number(raw))) });
+              }}
+            />
+          </div>
+        )}
+        <ChoicesEditor field={field} onChange={onChange} />
+      </div>
+    );
   if (field.field_type_code === 'numeric')
     return (
       <div className="grid grid-cols-3 gap-2">
@@ -391,6 +428,7 @@ const FieldTypeExtras: React.FC<{
 
 const QuestionEditor: React.FC<{
   highlighted?: boolean;
+  form: IIPForm;
   question: FormQuestion;
   number: string;
   siblings: FormQuestion[];
@@ -400,13 +438,259 @@ const QuestionEditor: React.FC<{
   onChange: (q: FormQuestion) => void;
   onMove: (dir: 'up' | 'down') => void;
   onRemove: () => void;
-}> = ({ highlighted, question, number, siblings, index, total, sources, onChange, onMove, onRemove }) => {
+}> = ({ highlighted, form, question, number, siblings, index, total, sources, onChange, onMove, onRemove }) => {
   const kind = kindOf(question);
   const fields = questionFields(question);
   const isLoop = kind === 'loop';
 
-  // Preguntas Sí/No anteriores: candidatas a "padre" de un bucle.
+  // Preguntas Sí/No anteriores: candidatas a "padre" por defecto al crear un bucle.
   const parents = siblings.slice(0, index).filter((p) => kindOf(p) === 'boolean');
+  const formQuestions = useMemo(() => allQuestions(form), [form]);
+  const questionById = useMemo(() => new Map(formQuestions.map((x) => [x.id, x])), [formQuestions]);
+  const questionPath = useMemo(() => {
+    const map = new Map<string, string>();
+    form.sections.forEach((c, ci) =>
+      getVariables(c).forEach((v, vi) =>
+        getIndicators(v).forEach((ind, ii) =>
+          (ind.questions ?? []).forEach((item) => {
+            map.set(item.id, `C${ci + 1} › V${vi + 1} › I${ii + 1}`);
+          })
+        )
+      )
+    );
+    return map;
+  }, [form]);
+
+  const deps = questionDeps(question);
+  const depMode = question.dependency_mode ?? 'AND';
+  const [depPicker, setDepPicker] = useState<{
+    editIdx: number | null;
+    compIdx: number;
+    varIdx: number;
+    indIdx: number;
+    qId: string;
+    value: boolean | string;
+  } | null>(null);
+
+  const [depError, setDepError] = useState<string | null>(null);
+
+  const depDependsOnQuestion = (startId: string, visiting = new Set<string>()): boolean => {
+    if (startId === question.id) return true;
+    if (visiting.has(startId)) return false;
+    visiting.add(startId);
+    const node = questionById.get(startId);
+    if (!node) return false;
+    for (const d of questionDeps(node)) {
+      if (depDependsOnQuestion(d.question_id, visiting)) return true;
+    }
+    return false;
+  };
+
+  const isDepCandidate = (item: FormQuestion) => {
+    if (item.id === question.id) return false;
+    const k = kindOf(item);
+    if (k !== 'boolean' && k !== 'single_choice' && k !== 'multi_choice') return false;
+    return !depDependsOnQuestion(item.id);
+  };
+
+  const validateDepCandidate = (
+    rule: { question_id: string; value: boolean | string },
+    mode: 'AND' | 'OR',
+    editIdx: number | null
+  ): string | null => {
+    if (depDependsOnQuestion(rule.question_id)) {
+      return 'Esta dependencia formaría un ciclo (la pregunta origen ya depende de esta).';
+    }
+    const pq = questionById.get(rule.question_id);
+    const pk = pq ? kindOf(pq) : 'boolean';
+    const others = deps.filter((_, idx) => idx !== editIdx);
+    const sameQ = others.filter((d) => d.question_id === rule.question_id);
+    if (pk === 'boolean' && sameQ.length > 0) {
+      return 'Una pregunta Sí/No solo puede usarse una vez en las dependencias de esta pregunta.';
+    }
+    if (pk === 'single_choice' && mode === 'AND' && sameQ.length > 0) {
+      return 'En modo AND no puede exigir dos opciones distintas de la misma pregunta de selección única (use OR si desea cualquiera de ellas).';
+    }
+    if (sameQ.some((d) => String(d.value) === String(rule.value))) {
+      return 'Ya existe una regla idéntica para esa pregunta y valor.';
+    }
+    return null;
+  };
+
+  const hasMoreValidDeps = useMemo(() => {
+    return formQuestions.some((item) => {
+      if (!isDepCandidate(item)) return false;
+      const pk = kindOf(item);
+      if (pk === 'boolean') return !deps.some((d) => d.question_id === item.id);
+      const choices = questionFields(item)[0]?.choices ?? [];
+      if (pk === 'single_choice' && depMode === 'AND' && deps.some((d) => d.question_id === item.id)) {
+        return false;
+      }
+      return choices.some((ch) => !deps.some((d) => d.question_id === item.id && String(d.value) === ch.code));
+    });
+  }, [formQuestions, deps, depMode, question.id]);
+
+  const openDepPicker = (editIdx: number | null) => {
+    if (editIdx !== null && deps[editIdx]) {
+      const targetDep = deps[editIdx];
+      let cIdx = 0;
+      let vIdx = 0;
+      let iIdx = 0;
+      form.sections.forEach((c, ci) =>
+        getVariables(c).forEach((v, vi) =>
+          getIndicators(v).forEach((ind, ii) => {
+            if ((ind.questions ?? []).some((x) => x.id === targetDep.question_id)) {
+              cIdx = ci;
+              vIdx = vi;
+              iIdx = ii;
+            }
+          })
+        )
+      );
+      setDepPicker({
+        editIdx,
+        compIdx: cIdx,
+        varIdx: vIdx,
+        indIdx: iIdx,
+        qId: targetDep.question_id,
+        value: Array.isArray(targetDep.value) ? (targetDep.value[0] ?? '') : targetDep.value,
+      });
+      return;
+    }
+    const firstValid = formQuestions.find(isDepCandidate);
+    if (!firstValid) return;
+    let cIdx = 0;
+    let vIdx = 0;
+    let iIdx = 0;
+    form.sections.forEach((c, ci) =>
+      getVariables(c).forEach((v, vi) =>
+        getIndicators(v).forEach((ind, ii) => {
+          if ((ind.questions ?? []).some((x) => x.id === firstValid.id)) {
+            cIdx = ci;
+            vIdx = vi;
+            iIdx = ii;
+          }
+        })
+      )
+    );
+    const fk = kindOf(firstValid);
+    const f0 = questionFields(firstValid)[0];
+    const defaultVal: boolean | string =
+      fk === 'boolean' ? true : (f0?.choices?.[0]?.code ?? '');
+    setDepError(null);
+    setDepPicker({ editIdx: null, compIdx: cIdx, varIdx: vIdx, indIdx: iIdx, qId: firstValid.id, value: defaultVal });
+  };
+
+  const saveDepPicker = () => {
+    if (!depPicker || !depPicker.qId) return;
+    const err = validateDepCandidate({ question_id: depPicker.qId, value: depPicker.value }, depMode, depPicker.editIdx);
+    if (err) {
+      setDepError(err);
+      return;
+    }
+    setDepError(null);
+    const parentQ = questionById.get(depPicker.qId);
+    const pField = parentQ ? questionFields(parentQ)[0] : undefined;
+    const nextRule: QuestionDependency = {
+      question_id: depPicker.qId,
+      field_id: pField?.id ?? null,
+      operator_code: 'eq',
+      value: depPicker.value,
+    };
+    const nextDeps = [...deps];
+    if (depPicker.editIdx !== null) nextDeps[depPicker.editIdx] = nextRule;
+    else nextDeps.push(nextRule);
+    onChange({
+      ...question,
+      dependencies: nextDeps,
+      depends_on: nextDeps[0] ?? null,
+    });
+    setDepPicker(null);
+  };
+
+  const removeDep = (idx: number) => {
+    const nextDeps = deps.filter((_, i) => i !== idx);
+    onChange({
+      ...question,
+      dependencies: nextDeps,
+      depends_on: nextDeps[0] ?? null,
+    });
+  };
+
+  const loopRefs = questionLoopRefs(question);
+  const [loopPicker, setLoopPicker] = useState<{
+    editIdx: number | null;
+    sourceId: string;
+    condFieldId: string;
+    condChoiceId: string;
+    condValue: string;
+  } | null>(null);
+
+  const openLoopPicker = (editIdx: number | null) => {
+    const takenIds = new Set(
+      loopRefs.filter((_, idx) => idx !== editIdx).map((r) => r.source_question_id)
+    );
+    const avail = sources.filter((s) => !takenIds.has(s.id));
+    if (editIdx !== null && loopRefs[editIdx]) {
+      const r = loopRefs[editIdx];
+      setLoopPicker({
+        editIdx,
+        sourceId: r.source_question_id,
+        condFieldId: r.condition_field_id ?? '',
+        condChoiceId: r.condition_choice_id ?? '',
+        condValue: r.condition_value ?? '',
+      });
+      return;
+    }
+    if (avail.length === 0) return;
+    setLoopPicker({
+      editIdx: null,
+      sourceId: avail[0].id,
+      condFieldId: '',
+      condChoiceId: '',
+      condValue: '',
+    });
+  };
+
+  const saveLoopPicker = () => {
+    if (!loopPicker || !loopPicker.sourceId) return;
+    if (!sources.some((s) => s.id === loopPicker.sourceId)) {
+      setLoopPicker(null);
+      return;
+    }
+    const srcQ = questionById.get(loopPicker.sourceId);
+    const condField = srcQ
+      ? questionFields(srcQ).find((f) => f.id === loopPicker.condFieldId)
+      : undefined;
+    const condChoice = condField?.choices?.find((c) => c.id === loopPicker.condChoiceId);
+    const nextRef: FormLoopReference = {
+      source_question_id: loopPicker.sourceId,
+      display_order: loopPicker.editIdx ?? loopRefs.length,
+      condition_field_id: condField?.id ?? null,
+      condition_choice_id: condChoice?.id ?? null,
+      condition_value: condField
+        ? condChoice?.code ?? (loopPicker.condValue || (condField.field_type_code === 'boolean' ? 'true' : null))
+        : null,
+    };
+    const nextRefs = [...loopRefs];
+    if (loopPicker.editIdx !== null) nextRefs[loopPicker.editIdx] = nextRef;
+    else nextRefs.push(nextRef);
+    onChange({
+      ...question,
+      loop_references: nextRefs,
+      source_question_id: nextRefs[0]?.source_question_id ?? null,
+    });
+    setLoopPicker(null);
+  };
+
+  const removeLoopRef = (idx: number) => {
+    const nextRefs = loopRefs.filter((_, i) => i !== idx).map((r, i) => ({ ...r, display_order: i }));
+    onChange({
+      ...question,
+      loop_references: nextRefs,
+      source_question_id: nextRefs[0]?.source_question_id ?? null,
+    });
+  };
 
   const setFields = (next: FormField[]) =>
     onChange({
@@ -432,10 +716,11 @@ const QuestionEditor: React.FC<{
       weight: question.weight,
       grading_guide: question.grading_guide,
       is_required: question.is_required,
-      depends_on:
-        question.depends_on ??
-        (next === 'loop' && parents.length ? { question_id: parents[parents.length - 1].id, value: true } : null),
+      depends_on: question.depends_on ?? null,
+      dependencies: question.dependencies ?? [],
+      dependency_mode: question.dependency_mode ?? 'AND',
       source_question_id: next === 'loop' ? (question.source_question_id ?? null) : null,
+      loop_references: next === 'loop' ? (question.loop_references ?? []) : [],
     });
   };
 
@@ -549,96 +834,492 @@ const QuestionEditor: React.FC<{
             </div>
           )}
 
-          {(isLoop || parents.length > 0 || question.depends_on) && (
-            <div className="p-3 rounded-xl bg-white border border-amber-200 space-y-2">
-              <div className="flex items-center gap-1.5 text-[11px] font-bold text-amber-800">
-                <CornerDownRight className="w-3.5 h-3.5" /> Condición para responder esta pregunta
+          {/* Condiciones de visibilidad (Dependencias múltiples y extensibles) */}
+          {(deps.length > 0 || hasMoreValidDeps) && (
+          <div className="p-3 rounded-xl bg-white border border-amber-200 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-[11px] font-bold text-amber-800">
+                <CornerDownRight className="w-3.5 h-3.5" /> Condiciones de visibilidad
+                {deps.length > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-900 font-mono text-[10px]">
+                    {deps.length} regla(s)
+                  </span>
+                )}
               </div>
-              {parents.length === 0 ? (
-                <p className="text-[11px] text-slate-600">
-                  Sin condición: siempre se responde. Para habilitarla según una respuesta, agregue antes una
-                  pregunta Sí/No en este indicador.
-                </p>
-              ) : (
-                <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-700">
-                  <span>Responder solo si la pregunta</span>
+              <div className="flex items-center gap-2">
+                {deps.length >= 2 && (
                   <select
-                    className={`${inputCls} !w-auto`}
-                    value={question.depends_on?.question_id ?? ''}
-                    onChange={(e) =>
-                      onChange({
-                        ...question,
-                        depends_on: e.target.value
-                          ? { question_id: e.target.value, value: question.depends_on?.value ?? true }
-                          : null,
-                      })
-                    }
+                    className={`${inputCls} !w-auto !py-1 text-[11px] font-semibold`}
+                    value={depMode}
+                    onChange={(e) => {
+                      const nextMode = e.target.value as 'AND' | 'OR';
+                      setDepError(null);
+                      onChange({ ...question, dependency_mode: nextMode });
+                    }}
                   >
-                    <option value="">— ninguna (siempre se responde) —</option>
-                    {parents.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {`${p.label.slice(0, 50) || 'Sin enunciado'}`}
-                      </option>
-                    ))}
+                    <option value="AND">Cumplir todas (AND)</option>
+                    <option value="OR">Cumplir cualquiera (OR)</option>
                   </select>
-                  <span>es</span>
-                  <select
-                    className={`${inputCls} !w-auto`}
-                    disabled={!question.depends_on}
-                    value={question.depends_on?.value === false ? 'no' : 'si'}
-                    onChange={(e) =>
-                      question.depends_on &&
-                      onChange({ ...question, depends_on: { ...question.depends_on, value: e.target.value === 'si' } })
-                    }
+                )}
+                {hasMoreValidDeps && (
+                  <button
+                    type="button"
+                    onClick={() => openDepPicker(null)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 text-[11px] font-bold"
                   >
-                    <option value="si">Sí</option>
-                    <option value="no">No</option>
-                  </select>
-                  <span>{question.depends_on ? '; en caso contrario pasa a la siguiente pregunta.' : ''}</span>
-                </div>
-              )}
+                    <Plus className="w-3.5 h-3.5" /> Añadir dependencia
+                  </button>
+                )}
+              </div>
             </div>
+            {depError && (
+              <p className="text-[11px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
+                {depError}
+              </p>
+            )}
+
+            {deps.length > 0 && (
+              <div className="space-y-1.5">
+                {deps.map((d, di) => {
+                  const pq = questionById.get(d.question_id);
+                  const pk = pq ? kindOf(pq) : 'boolean';
+                  const pField = pq ? questionFields(pq)[0] : undefined;
+                  const valLabel =
+                    pk === 'boolean'
+                      ? d.value === false
+                        ? 'No'
+                        : 'Sí'
+                      : (pField?.choices?.find((c) => c.code === d.value || c.id === d.value)?.label ?? String(d.value));
+                  return (
+                    <div
+                      key={`${d.question_id}-${di}`}
+                      className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-[11px]"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                        {di > 0 && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-mono font-bold text-[10px]">
+                            {depMode}
+                          </span>
+                        )}
+                        <span className="text-slate-500">[{questionPath.get(d.question_id) ?? 'Formulario'}]</span>
+                        <span className="font-semibold text-slate-800 truncate max-w-[18rem]">
+                          {pq?.label || 'Pregunta'}
+                        </span>
+                        <span className="text-slate-500">
+                          {pk === 'boolean' ? 'es' : pk === 'single_choice' ? 'opción =' : 'incluye'}
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-white border border-slate-200 font-semibold text-slate-900">
+                          {valLabel}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openDepPicker(di)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-200 bg-white text-slate-700 hover:border-slate-400 font-semibold"
+                        >
+                          <Pencil className="w-3 h-3" /> Editar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => removeDep(di)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-rose-200 bg-white text-rose-700 hover:bg-rose-50 font-semibold"
+                        >
+                          <Trash2 className="w-3 h-3" /> Quitar
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {depPicker && (() => {
+              const cList = form.sections;
+              const comp = cList[depPicker.compIdx] ?? cList[0];
+              const vList = comp ? getVariables(comp) : [];
+              const vari = vList[depPicker.varIdx] ?? vList[0];
+              const iList = vari ? getIndicators(vari) : [];
+              const ind = iList[depPicker.indIdx] ?? iList[0];
+              const qList = (ind?.questions ?? []).filter(isDepCandidate);
+              const selQ = questionById.get(depPicker.qId) ?? qList[0];
+              const selKind = selQ ? kindOf(selQ) : 'boolean';
+              const selField = selQ ? questionFields(selQ)[0] : undefined;
+              const selChoices = selField?.choices ?? [];
+
+              return (
+                <div className="p-3 rounded-lg border border-dashed border-amber-400 bg-amber-50/40 space-y-2.5 text-[11px]">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-slate-800">
+                      {depPicker.editIdx !== null ? 'Editar dependencia' : 'Nueva regla de dependencia'}
+                    </span>
+                    <button type="button" onClick={() => setDepPicker(null)} className="text-slate-500 hover:underline">
+                      Cancelar
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                    <div>
+                      <label className={labelCls}>1. Componente</label>
+                      <select
+                        className={inputCls}
+                        value={depPicker.compIdx}
+                        onChange={(e) => {
+                          const ci = Number(e.target.value);
+                          const nextV = getVariables(cList[ci] ?? cList[0])[0];
+                          const nextI = nextV ? getIndicators(nextV)[0] : undefined;
+                          const nextQ = (nextI?.questions ?? []).find(isDepCandidate);
+                          const nk = nextQ ? kindOf(nextQ) : 'boolean';
+                          const nf = nextQ ? questionFields(nextQ)[0] : undefined;
+                          setDepPicker({
+                            ...depPicker,
+                            compIdx: ci,
+                            varIdx: 0,
+                            indIdx: 0,
+                            qId: nextQ?.id ?? '',
+                            value: nk === 'boolean' ? true : (nf?.choices?.[0]?.code ?? ''),
+                          });
+                        }}
+                      >
+                        {cList.map((c, ci) => (
+                          <option key={c.id} value={ci}>
+                            {c.label || `Componente ${ci + 1}`}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className={labelCls}>2. Variable</label>
+                      <select
+                        className={inputCls}
+                        value={depPicker.varIdx}
+                        onChange={(e) => {
+                          const vi = Number(e.target.value);
+                          const nextI = getIndicators(vList[vi] ?? vList[0])[0];
+                          const nextQ = (nextI?.questions ?? []).find(isDepCandidate);
+                          const nk = nextQ ? kindOf(nextQ) : 'boolean';
+                          const nf = nextQ ? questionFields(nextQ)[0] : undefined;
+                          setDepPicker({
+                            ...depPicker,
+                            varIdx: vi,
+                            indIdx: 0,
+                            qId: nextQ?.id ?? '',
+                            value: nk === 'boolean' ? true : (nf?.choices?.[0]?.code ?? ''),
+                          });
+                        }}
+                      >
+                        {vList.map((v, vi) => (
+                          <option key={v.id} value={vi}>
+                            {v.label || `Variable ${vi + 1}`}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className={labelCls}>3. Indicador</label>
+                      <select
+                        className={inputCls}
+                        value={depPicker.indIdx}
+                        onChange={(e) => {
+                          const ii = Number(e.target.value);
+                          const nextQ = (iList[ii]?.questions ?? []).find(isDepCandidate);
+                          const nk = nextQ ? kindOf(nextQ) : 'boolean';
+                          const nf = nextQ ? questionFields(nextQ)[0] : undefined;
+                          setDepPicker({
+                            ...depPicker,
+                            indIdx: ii,
+                            qId: nextQ?.id ?? '',
+                            value: nk === 'boolean' ? true : (nf?.choices?.[0]?.code ?? ''),
+                          });
+                        }}
+                      >
+                        {iList.map((x, ii) => (
+                          <option key={x.id} value={ii}>
+                            {x.label || `Indicador ${ii + 1}`}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className={labelCls}>4. Pregunta origen</label>
+                      <select
+                        className={inputCls}
+                        value={selQ?.id ?? ''}
+                        onChange={(e) => {
+                          const nq = questionById.get(e.target.value);
+                          const nk = nq ? kindOf(nq) : 'boolean';
+                          const nf = nq ? questionFields(nq)[0] : undefined;
+                          setDepPicker({
+                            ...depPicker,
+                            qId: e.target.value,
+                            value: nk === 'boolean' ? true : (nf?.choices?.[0]?.code ?? ''),
+                          });
+                        }}
+                      >
+                        {qList.length === 0 ? (
+                          <option value="">— Sin preguntas compatibles —</option>
+                        ) : (
+                          qList.map((item) => (
+                            <option key={item.id} value={item.id}>
+                              {item.label.slice(0, 50) || 'Sin enunciado'}
+                            </option>
+                          ))
+                        )}
+                      </select>
+                    </div>
+                  </div>
+                  {selQ && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-slate-700">
+                          {selKind === 'boolean'
+                            ? 'Es igual a:'
+                            : selKind === 'single_choice'
+                              ? 'Opción seleccionada es:'
+                              : 'Opción marcada incluye:'}
+                        </span>
+                        {selKind === 'boolean' ? (
+                          <select
+                            className={`${inputCls} !w-auto`}
+                            value={depPicker.value === false ? 'no' : 'si'}
+                            onChange={(e) => setDepPicker({ ...depPicker, value: e.target.value === 'si' })}
+                          >
+                            <option value="si">Sí</option>
+                            <option value="no">No</option>
+                          </select>
+                        ) : (
+                          <select
+                            className={`${inputCls} !w-auto`}
+                            value={String(depPicker.value)}
+                            onChange={(e) => setDepPicker({ ...depPicker, value: e.target.value })}
+                          >
+                            {selChoices.map((ch) => (
+                              <option key={ch.id} value={ch.code}>
+                                {ch.label || ch.code}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!selQ || (selKind !== 'boolean' && selChoices.length === 0)}
+                        onClick={saveDepPicker}
+                        className="px-3 py-1 rounded-lg bg-slate-900 text-amber-400 hover:bg-slate-800 font-bold disabled:opacity-40"
+                      >
+                        Guardar regla
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+          </div>
           )}
 
           {isLoop && (
             <div className="space-y-3">
 
+              {(loopRefs.length > 0 || sources.length > 0) && (
               <div className="p-3 rounded-xl bg-white border border-sky-200 space-y-2">
-                <div className="flex items-center gap-1.5 text-[11px] font-bold text-sky-800">
-                  <Link2 className="w-3.5 h-3.5" /> Tarjetas vinculadas a otra pregunta bucle
-                </div>
-                {sources.length === 0 && !question.source_question_id ? (
-                  <p className="text-[11px] text-slate-600">
-                    Sin vínculo: las tarjetas son independientes. Para que cada tarjeta se refiera a una tarjeta de otra
-                    pregunta bucle (en cualquier componente), cree antes esa otra pregunta bucle.
-                  </p>
-                ) : (
-                  <div className="space-y-1.5 text-[11px] text-slate-700">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span>Cada tarjeta se refiere a una tarjeta de</span>
-                      <select
-                        className={`${inputCls} !w-auto max-w-full`}
-                        value={question.source_question_id ?? ''}
-                        onChange={(e) => onChange({ ...question, source_question_id: e.target.value || null })}
-                      >
-                        <option value="">— ninguna (tarjetas independientes) —</option>
-                        {sources.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {`${s.label.slice(0, 60)} (${s.path})`}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    {question.source_question_id && (
-                      <p className="text-slate-500">
-                        La entidad elige a cuáles tarjetas de esa pregunta responde y puede registrar varias por cada
-                        una. En cada tarjeta se muestra el nombre de la tarjeta a la que se refiere. Si una tarjeta
-                        origen se elimina, se eliminan también las que cuelgan de ella.
-                      </p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-[11px] font-bold text-sky-800">
+                    <Link2 className="w-3.5 h-3.5" /> Tarjetas vinculadas a otras preguntas bucle
+                    {loopRefs.length > 0 && (
+                      <span className="px-2 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-sky-900 font-mono text-[10px]">
+                        {loopRefs.length} bucle(s)
+                      </span>
                     )}
                   </div>
+                  {sources.length > loopRefs.length && (
+                    <button
+                      type="button"
+                      onClick={() => openLoopPicker(null)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-600 text-white hover:bg-sky-700 text-[11px] font-bold"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Añadir bucle de referencia
+                    </button>
+                  )}
+                </div>
+
+                {loopRefs.length > 0 && (
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] text-slate-500">
+                      Las tarjetas se crean automáticamente como unión de los bucles seleccionados. Si se elimina una tarjeta origen, se eliminan sus tarjetas vinculadas.
+                    </p>
+                    {loopRefs.map((ref, ri) => {
+                      const srcQ = questionById.get(ref.source_question_id);
+                      const condF =
+                        srcQ && ref.condition_field_id
+                          ? questionFields(srcQ).find((f) => f.id === ref.condition_field_id)
+                          : undefined;
+                      const condCh =
+                        condF && ref.condition_choice_id
+                          ? condF.choices?.find((c) => c.id === ref.condition_choice_id)
+                          : undefined;
+                      const condLabel = condF
+                        ? `${condF.label} = ${condCh?.label ?? (ref.condition_value === 'true' ? 'Sí' : ref.condition_value === 'false' ? 'No' : ref.condition_value ?? '')}`
+                        : null;
+                      return (
+                        <div
+                          key={ref.source_question_id}
+                          className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-sky-200 bg-sky-50/40 text-[11px]"
+                        >
+                          <div className="flex flex-wrap items-center gap-2 min-w-0">
+                            <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-900 font-mono font-bold text-[10px]">
+                              #{ri + 1}
+                            </span>
+                            <span className="font-semibold text-slate-800 truncate max-w-[20rem]">
+                              {srcQ?.label || 'Bucle origen'}
+                            </span>
+                            <span className="text-slate-500">({questionPath.get(ref.source_question_id) ?? ''})</span>
+                            {condLabel && (
+                              <span className="px-2 py-0.5 rounded-full bg-white border border-sky-300 text-sky-900 font-semibold">
+                                Filtro: {condLabel}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => openLoopPicker(ri)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-200 bg-white text-slate-700 hover:border-slate-400 font-semibold"
+                            >
+                              <Pencil className="w-3 h-3" /> Editar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => removeLoopRef(ri)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-rose-200 bg-white text-rose-700 hover:bg-rose-50 font-semibold"
+                            >
+                              <Trash2 className="w-3 h-3" /> Quitar
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 )}
+
+                {loopPicker && (() => {
+                  const taken = new Set(
+                    loopRefs.filter((_, idx) => idx !== loopPicker.editIdx).map((r) => r.source_question_id)
+                  );
+                  const avail = sources.filter((s) => !taken.has(s.id));
+                  const selSrc = questionById.get(loopPicker.sourceId);
+                  const filterableFields = selSrc
+                    ? questionFields(selSrc).filter(
+                        (f) => f.field_type_code === 'singlechoice' || f.field_type_code === 'boolean'
+                      )
+                    : [];
+                  const selCondField = filterableFields.find((f) => f.id === loopPicker.condFieldId);
+
+                  return (
+                    <div className="p-3 rounded-lg border border-dashed border-sky-400 bg-sky-50/40 space-y-2.5 text-[11px]">
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-slate-800">
+                          {loopPicker.editIdx !== null ? 'Editar vínculo a bucle' : 'Vincular bucle origen'}
+                        </span>
+                        <button type="button" onClick={() => setLoopPicker(null)} className="text-slate-500 hover:underline">
+                          Cancelar
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <label className={labelCls}>1. Pregunta bucle origen *</label>
+                          <select
+                            className={inputCls}
+                            value={loopPicker.sourceId}
+                            onChange={(e) =>
+                              setLoopPicker({
+                                ...loopPicker,
+                                sourceId: e.target.value,
+                                condFieldId: '',
+                                condChoiceId: '',
+                                condValue: '',
+                              })
+                            }
+                          >
+                            {avail.map((s) => (
+                              <option key={s.id} value={s.id}>
+                                {`${s.label.slice(0, 55)} (${s.path})`}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className={labelCls}>2. Filtro opcional por campo interno (HU-09)</label>
+                          <div className="flex gap-1.5">
+                            <select
+                              className={`${inputCls} w-1/2`}
+                              value={loopPicker.condFieldId}
+                              onChange={(e) => {
+                                const fid = e.target.value;
+                                const cf = filterableFields.find((f) => f.id === fid);
+                                setLoopPicker({
+                                  ...loopPicker,
+                                  condFieldId: fid,
+                                  condChoiceId: cf?.field_type_code === 'singlechoice' ? (cf.choices?.[0]?.id ?? '') : '',
+                                  condValue: cf?.field_type_code === 'boolean' ? 'true' : (cf?.choices?.[0]?.code ?? ''),
+                                });
+                              }}
+                            >
+                              <option value="">— Sin filtro (todos) —</option>
+                              {filterableFields.map((f) => (
+                                <option key={f.id} value={f.id}>
+                                  {f.label}
+                                </option>
+                              ))}
+                            </select>
+                            {selCondField ? (
+                              selCondField.field_type_code === 'boolean' ? (
+                                <select
+                                  className={`${inputCls} w-1/2`}
+                                  value={loopPicker.condValue || 'true'}
+                                  onChange={(e) => setLoopPicker({ ...loopPicker, condValue: e.target.value })}
+                                >
+                                  <option value="true">Sí</option>
+                                  <option value="false">No</option>
+                                </select>
+                              ) : (
+                                <select
+                                  className={`${inputCls} w-1/2`}
+                                  value={loopPicker.condChoiceId}
+                                  onChange={(e) => {
+                                    const ch = selCondField.choices?.find((c) => c.id === e.target.value);
+                                    setLoopPicker({
+                                      ...loopPicker,
+                                      condChoiceId: e.target.value,
+                                      condValue: ch?.code ?? '',
+                                    });
+                                  }}
+                                >
+                                  {(selCondField.choices ?? []).map((ch) => (
+                                    <option key={ch.id} value={ch.id}>
+                                      {ch.label || ch.code}
+                                    </option>
+                                  ))}
+                                </select>
+                              )
+                            ) : (
+                              <input className={`${inputCls} w-1/2 opacity-50`} disabled value="Todos los registros" />
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={saveLoopPicker}
+                          className="px-3 py-1 rounded-lg bg-slate-900 text-amber-400 hover:bg-slate-800 font-bold"
+                        >
+                          Guardar vínculo
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
+              )}
 
               <div className="space-y-2">
                 <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-700">
@@ -672,6 +1353,7 @@ const QuestionEditor: React.FC<{
                               max_file_size: t === 'file' ? (f.max_file_size ?? DEFAULT_MAX_FILE_SIZE) : undefined,
                               max_files: t === 'file' ? (f.max_files ?? DEFAULT_MAX_FILES) : undefined,
                               min_value: t === 'numeric' ? (f.min_value ?? 0) : undefined,
+                              is_card_title: t === 'text' ? Boolean(f.is_card_title) : false,
                             });
                           }}
                         >
@@ -691,6 +1373,27 @@ const QuestionEditor: React.FC<{
                           />
                           Obligatorio
                         </label>
+                        {f.field_type_code === 'text' && (
+                          <label className="flex items-center gap-1.5 text-[11px] text-slate-700 font-medium">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(f.is_card_title)}
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                setFields(
+                                  fields.map((item) =>
+                                    item.id === f.id
+                                      ? { ...item, is_card_title: checked }
+                                      : checked
+                                        ? { ...item, is_card_title: false }
+                                        : item
+                                  )
+                                );
+                              }}
+                            />
+                            Título de tarjeta
+                          </label>
+                        )}
                         <button
                           type="button"
                           disabled={fields.length <= 1}
@@ -913,10 +1616,6 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({ isOpen, onCl
 
   const addQuestion = (kind: QuestionKind) => {
     const q = newQuestion(kind, questions.length + 1);
-    if (kind === 'loop') {
-      const lastBool = [...questions].reverse().find((p) => kindOf(p) === 'boolean');
-      q.depends_on = lastBool ? { question_id: lastBool.id, value: true } : null;
-    }
     patchQuestions((qs) => qs.push(q));
   };
 
@@ -1240,6 +1939,7 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({ isOpen, onCl
                     <QuestionEditor
                       key={q.id}
                       highlighted={highlightId === q.id}
+                      form={draftForm}
                       question={q}
                       number={numbering[q.id]}
                       siblings={questions}
@@ -1252,9 +1952,18 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({ isOpen, onCl
                         if (questions.length <= 1) return alert('El indicador necesita al menos una pregunta.');
                         patchQuestions((qs) => {
                           qs.splice(qi, 1);
-                          // Un bucle sin su pregunta padre queda sin condición.
+                          // Limpia dependencias y referencias si se elimina esta pregunta.
                           qs.forEach((x) => {
                             if (x.depends_on?.question_id === q.id) x.depends_on = null;
+                            if (x.dependencies?.length) {
+                              x.dependencies = x.dependencies.filter((d) => d.question_id !== q.id);
+                              x.depends_on = x.dependencies[0] ?? null;
+                            }
+                            if (x.source_question_id === q.id) x.source_question_id = null;
+                            if (x.loop_references?.length) {
+                              x.loop_references = x.loop_references.filter((r) => r.source_question_id !== q.id);
+                              x.source_question_id = x.loop_references[0]?.source_question_id ?? null;
+                            }
                           });
                         });
                       }}
