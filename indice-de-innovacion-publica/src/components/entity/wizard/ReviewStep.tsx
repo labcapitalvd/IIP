@@ -14,7 +14,10 @@ interface Props {
 
 /** Etapa 4: revisión por indicador; el envío solo se habilita con todos completos. */
 export const ReviewStep: React.FC<Props> = ({ refs, state, componentNumber, onEdit, onBack, onSubmit }) => {
-  const pending = refs.filter((r) => !indicatorProgress(r.indicator, state).complete);
+  // Las dependencias pueden apuntar a preguntas de otros indicadores: se valida con todo el recorrido.
+  const allQs = refs.flatMap((r) => r.indicator.questions ?? []);
+  const isComplete = (r: IndicatorRef) => indicatorProgress(r.indicator, state, allQs).complete;
+  const pending = refs.filter((r) => !isComplete(r));
   const pct = progressOf(refs, state);
   const components = refs.filter((r, i, all) => all.findIndex((x) => x.component.id === r.component.id) === i).map((r) => r.component);
 
@@ -44,7 +47,7 @@ export const ReviewStep: React.FC<Props> = ({ refs, state, componentNumber, onEd
             <h3 className="text-lg font-extrabold text-iip-ink">Componente {componentNumber(c.id)} · {c.label}</h3>
             <ul className="mt-2 divide-y divide-iip-line rounded-2xl border border-iip-line">
               {refs.filter((r) => r.component.id === c.id).map((r) => {
-                const ok = indicatorProgress(r.indicator, state).complete;
+                const ok = isComplete(r);
                 return (
                   <li key={r.indicator.id} className="flex items-center gap-3 px-4 py-3">
                     {ok ? <CheckCircle2 className="h-5 w-5 shrink-0 text-iip-green" aria-label="Completo" /> : <Circle className="h-5 w-5 shrink-0 text-slate-400" aria-label="Pendiente" />}

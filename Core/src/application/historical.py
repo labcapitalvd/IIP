@@ -48,6 +48,7 @@ from domain.services.errors import (
     HistoricalForbiddenError,
 )
 from application.submissions import SubmissionAppService
+from domain.services.numeric_rules import numeric_bounds, numeric_range_error
 from domain.services.submissions import SubmissionService
 from infrastructure.repositories.forms import FormRepository
 from schemas.historical import (
@@ -97,6 +98,8 @@ class QField:
     label: str
     type: str
     choices: list = dc_field(default_factory=list)  # [(id, code, label, text_input)]
+    # Reglas de rango de los campos numéricos (HU-31): mínimo, máximo y unidad.
+    bounds: tuple[Decimal, Decimal | None, str | None] | None = None
 
 
 @dataclass
@@ -170,6 +173,11 @@ def _build_structure(form: Form, sections: list) -> Structure:
                                         (c.id, c.code, c.label, c.text_input)
                                         for c in sorted(f.field_choices, key=lambda c: c.display_order)
                                     ],
+                                    numeric_bounds(
+                                        {r.rule.code: r.rule_value for r in f.field_rules if r.rule}
+                                    )
+                                    if f.field_type.code == "numeric"
+                                    else None,
                                 )
                             )
                 columns.append((q.id, "Q", q.code, q.label))
@@ -412,9 +420,14 @@ def _convert(f: QField, raw: Any):
         return str(raw).strip(), None
     if t == "numeric":
         try:
-            return _to_decimal(raw), None
+            value = _to_decimal(raw)
         except (InvalidOperation, ValueError):
             return None, "Número no válido."
+        if f.bounds is not None:
+            err = numeric_range_error(f.label, value, *f.bounds)
+            if err:
+                return None, err
+        return value, None
     if t == "date":
         try:
             return _to_date(raw), None

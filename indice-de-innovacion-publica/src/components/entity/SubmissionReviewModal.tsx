@@ -32,10 +32,17 @@ export const SubmissionReviewModal: React.FC<SubmissionReviewModalProps> = ({ is
 
   const refs = buildIndicatorRefs(activeForm, selectedComponentIds);
   const state = { answers, cardEntries };
+  const allQs = refs.flatMap((r) => r.indicator.questions ?? []);
   const components = refs.filter((r, i, a) => a.findIndex((x) => x.component.id === r.component.id) === i).map((r) => r.component);
+  const incomplete = refs.filter((r) => !indicatorProgress(r.indicator, state, allQs).complete).length;
 
   const confirm = async () => {
     setErrorMsg(null);
+    // Última comprobación antes de radicar (HU-31): reglas y obligatorios de todo el recorrido.
+    if (incomplete > 0) {
+      setErrorMsg(`Hay ${incomplete} indicador(es) con datos pendientes o que no cumplen las reglas. Cierre esta ventana y use «Completar» en la revisión.`);
+      return;
+    }
     try {
       await submitForm();
       onSuccess();
@@ -76,7 +83,7 @@ export const SubmissionReviewModal: React.FC<SubmissionReviewModalProps> = ({ is
           <ul className="divide-y divide-iip-line rounded-2xl border border-iip-line" aria-label="Resumen por componente">
             {components.map((c) => {
               const cr = refs.filter((r) => r.component.id === c.id);
-              const done = cr.filter((r) => indicatorProgress(r.indicator, state).complete).length;
+              const done = cr.filter((r) => indicatorProgress(r.indicator, state, allQs).complete).length;
               return (
                 <li key={c.id} className="flex items-center gap-3 px-4 py-3">
                   <CheckCircle2 className={`h-5 w-5 shrink-0 ${done === cr.length ? 'text-iip-green' : 'text-slate-300'}`} aria-hidden="true" />
