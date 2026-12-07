@@ -1,5 +1,5 @@
-import { flattenForEntity, unpackMultiChoice, unpackSingleChoice } from '../utils/formTree';
-import { activeQuestionFields, isQuestionActive, selectedComponents } from '../utils/guidedForm';
+import { allQuestions, flattenForEntity, questionLoopRefs, unpackMultiChoice, unpackSingleChoice } from '../utils/formTree';
+import { activeQuestionFields, isQuestionActive, selectedComponents, sourceEntryMatchesRef } from '../utils/guidedForm';
 import React, { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
 import {
   CardEntryAnswer,
@@ -149,8 +149,8 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode }> = (
       // Seed an initial empty card for repeatable templates if none exists
       activeForm.sections.forEach((sec) => {
         sec.questions?.forEach((q) => {
-          // Las tarjetas vinculadas a otra pregunta solo existen colgando de una tarjeta origen.
-          if (q.card_template.is_repeatable && !q.source_question_id) {
+          // Las tarjetas vinculadas a otras preguntas se auto-generan desde las tarjetas origen.
+          if (q.card_template.is_repeatable && questionLoopRefs(q).length === 0) {
             setCardEntries((prev) => {
               if (!prev[q.id] || prev[q.id].length === 0) {
                 return {
@@ -171,6 +171,64 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode }> = (
       });
     }
   }, [storageKey, activeForm.id]);
+
+  // Auto-sincroniza tarjetas en bucles vinculados (HU-01 unión de N bucles + filtro HU-09).
+  useEffect(() => {
+    const formQs = allQuestions(activeForm);
+    const byId = new Map(formQs.map((q) => [q.id, q]));
+    const linked = formQs.filter((q) => q.card_template.is_repeatable && questionLoopRefs(q).length > 0);
+    if (linked.length === 0) return;
+
+    setCardEntries((prev) => {
+      let changed = false;
+      const next: Record<string, CardEntryItem[]> = { ...prev };
+
+      for (const q of linked) {
+        const refs = questionLoopRefs(q);
+        const desiredParents: CardEntryItem[] = [];
+        const seenParentIds = new Set<string>();
+        for (const ref of refs) {
+          const srcQ = byId.get(ref.source_question_id);
+          const srcList = next[ref.source_question_id] ?? prev[ref.source_question_id] ?? [];
+          for (const pe of srcList) {
+            if (seenParentIds.has(pe.id)) continue;
+            if (!sourceEntryMatchesRef(ref, pe, srcQ)) continue;
+            seenParentIds.add(pe.id);
+            desiredParents.push(pe);
+          }
+        }
+
+        const existingList = prev[q.id] ?? [];
+        const byParent = new Map<string, CardEntryItem>();
+        for (const e of existingList) {
+          if (e.parent_id && !byParent.has(e.parent_id)) byParent.set(e.parent_id, e);
+        }
+
+        const synced: CardEntryItem[] = desiredParents.map((pe) => {
+          const existing = byParent.get(pe.id);
+          if (existing) {
+            if (existing.title !== pe.title) {
+              changed = true;
+              return { ...existing, title: pe.title };
+            }
+            return existing;
+          }
+          changed = true;
+          return {
+            id: `card-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+            title: pe.title,
+            answers: {},
+            parent_id: pe.id,
+          };
+        });
+
+        if (synced.length !== existingList.length) changed = true;
+        if (changed) next[q.id] = synced;
+      }
+
+      return changed ? next : prev;
+    });
+  }, [activeForm, cardEntries]);
 
   // Autosave draft (localUpdatedAt solo cambia al sincronizar con el servidor, no en cada tecla)
   useEffect(() => {
@@ -499,9 +557,10 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode }> = (
 
     const payload: SubmissionItem[] = [];
 
+    const formQs = allQuestions(activeForm);
     activeForm.sections.forEach((sec) => {
       sec.questions?.forEach((q) => {
-        if (!isQuestionActive(q, sec.questions ?? [], answers)) return;
+        if (!isQuestionActive(q, formQs, answers)) return;
         if (q.card_template.is_repeatable) {
           const entries = cardEntries[q.id] || [];
           entries.forEach((entry, index) => {

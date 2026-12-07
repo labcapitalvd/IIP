@@ -1,6 +1,6 @@
 from datetime import datetime
 from decimal import Decimal
-from typing import Annotated, Optional, List
+from typing import Annotated, Literal, Optional, List
 from uuid import UUID
 from annotated_types import Len
 from pydantic import Field
@@ -111,6 +111,12 @@ class CreateFieldRequest(BaseSchema):
         default=None,
         description="Solo para campos `numeric`: valor máximo (opcional)",
     )
+    max_choices: int | None = Field(
+        default=None,
+        ge=1,
+        le=100,
+        description="Solo para campos `multi_choice`: máximo de opciones seleccionables (HU-05 / HU-08)",
+    )
     field_choices: list["CreateFieldChoiceRequest"] = Field(
         default_factory=list,
         description="Opciones del campo (solo aplica a tipos de selección)",
@@ -161,17 +167,51 @@ class CreateCardTemplateRequest(BaseSchema):
     )
 
 
+class QuestionLoopReferenceRequest(BaseSchema):
+    """Vínculo a una pregunta bucle origen (HU-01) con filtro opcional por campo interno (HU-09)."""
+
+    source_question_code: str = Field(
+        ..., min_length=1, max_length=50, description="Código de la pregunta bucle origen"
+    )
+    condition_field_code: str | None = Field(
+        default=None,
+        max_length=50,
+        description="Opcional (HU-09): código del campo interno del bucle origen que filtra los registros",
+    )
+    condition_choice_code: str | None = Field(
+        default=None,
+        max_length=50,
+        description="Opcional (HU-09): código de la opción esperada en el campo de selección única",
+    )
+    condition_value: str | None = Field(
+        default=None,
+        max_length=255,
+        description="Opcional (HU-09): valor esperado en texto (ej. 'true'/'false')",
+    )
+
+
 class QuestionDependencyRequest(BaseSchema):
-    """Condición para mostrar una pregunta (típicamente una pregunta bucle)."""
+    """Condición para mostrar una pregunta o campo (extensible por tipo de pregunta origen)."""
 
     question_code: str = Field(
         ...,
         min_length=1,
         max_length=50,
-        description="Código de la pregunta Sí/No (misma sección) de la que depende",
+        description="Código de la pregunta padre de la que depende",
     )
-    expected_value: bool = Field(
-        default=True, description="Valor de la pregunta padre que habilita esta pregunta"
+    field_code: str | None = Field(
+        default=None,
+        max_length=50,
+        description="Opcional: código del campo de la pregunta padre (por defecto el primero)",
+    )
+    operator_code: str = Field(
+        default="eq",
+        max_length=20,
+        description="Operador de comparación ('eq', 'any_in', 'all_in')",
+    )
+    expected_value: bool | str | list[str] = Field(
+        default=True,
+        description="Valor esperado: bool (Sí/No), código de opción (single_choice) o lista/código (multi_choice)",
     )
 
 
@@ -212,14 +252,27 @@ class CreateQuestionRequest(BaseSchema):
         default=None,
         min_length=1,
         max_length=50,
-        description="Código de otra pregunta bucle del formulario (en cualquier componente) "
-        "de cuyas tarjetas cuelgan las de esta: cada tarjeta de esta pregunta se refiere a una "
-        "tarjeta de la pregunta origen (se muestra su nombre). Requiere `is_loop`.",
+        description="Compatibilidad: código de una pregunta bucle origen. Preferir `loop_references`.",
+    )
+    source_question_codes: list[str] = Field(
+        default_factory=list,
+        description="Lista de códigos de preguntas bucle origen (HU-01).",
+    )
+    loop_references: list[QuestionLoopReferenceRequest] = Field(
+        default_factory=list,
+        description="Referencias a N preguntas bucle origen con filtro opcional por campo interno (HU-01 + HU-09).",
     )
     depends_on: "QuestionDependencyRequest | None" = Field(
         default=None,
-        description="Si se envía, la pregunta solo se muestra cuando la pregunta padre "
-        "tiene el valor esperado (p. ej. bucle 1.1 depende de 1 = Sí)",
+        description="Compatibilidad: dependencia única. Preferir `dependencies`.",
+    )
+    dependencies: list[QuestionDependencyRequest] = Field(
+        default_factory=list,
+        description="Lista de dependencias de visibilidad (evaluadas con `dependency_mode`).",
+    )
+    dependency_mode: Literal["AND", "OR"] = Field(
+        default="AND",
+        description="Cómo se combinan múltiples dependencias: AND (todas) u OR (cualquiera).",
     )
     card_template: "CreateCardTemplateRequest" = Field(
         ..., description="Plantilla de tarjeta de la pregunta (obligatoria)"
@@ -359,6 +412,7 @@ class ResponseFieldTree(UuidSchema):
     unit: str | None = None
     min_value: float | None = None
     max_value: float | None = None
+    max_choices: int | None = None
     field_choices: list[ResponseFieldChoiceTree] = Field(default_factory=list)
 
 
@@ -378,9 +432,19 @@ class ResponseCardTemplateTree(UuidSchema):
     field_groups: list[ResponseFieldGroupTree] = Field(default_factory=list)
 
 
+class ResponseLoopReference(UuidSchema):
+    source_question_id: UUID
+    display_order: int = 0
+    condition_field_id: UUID | None = None
+    condition_choice_id: UUID | None = None
+    condition_value: str | None = None
+
+
 class ResponseQuestionDependency(BaseSchema):
-    question_id: UUID = Field(..., description="Pregunta Sí/No (misma sección) de la que depende")
-    expected_value: bool
+    question_id: UUID = Field(..., description="Pregunta padre de la que depende")
+    field_id: UUID | None = Field(default=None, description="Campo específico de la pregunta padre")
+    operator_code: str = Field(default="eq")
+    expected_value: bool | str | list[str]
 
 
 class ResponseQuestionTree(UuidSchema):
@@ -394,9 +458,12 @@ class ResponseQuestionTree(UuidSchema):
     weight: float = Field(default=0, description="Suma de los pesos de sus criterios de calificación")
     grading_guide: str | None = None
     source_question_id: UUID | None = Field(
-        default=None, description="Pregunta bucle de cuyas tarjetas cuelgan las de esta."
+        default=None, description="Compatibilidad: primera pregunta bucle origen."
     )
+    loop_references: list[ResponseLoopReference] = Field(default_factory=list)
     depends_on: ResponseQuestionDependency | None = None
+    dependencies: list[ResponseQuestionDependency] = Field(default_factory=list)
+    dependency_mode: Literal["AND", "OR"] = "AND"
     card_template: ResponseCardTemplateTree | None = None
 
 

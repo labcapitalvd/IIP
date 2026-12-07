@@ -14,7 +14,7 @@ from shared.db import (
 from sqlalchemy import DateTime, Index, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from .targets import TargetTable
+from .targets import ExtendedFormTargetTable, TargetTable
 
 if TYPE_CHECKING:
     from .grading import Criterion
@@ -89,6 +89,7 @@ class Field(Base):
     description: Mapped[str | None] = column_long_text(nullable=True)
     required: Mapped[bool] = column_bool()
     display_order: Mapped[int] = column_integer(default=0)
+    max_choices: Mapped[Optional[int]] = column_integer(nullable=True)
     updated_at: Mapped[datetime] = column_updated_at()
 
     field_type: Mapped["FieldType"] = relationship(
@@ -268,9 +269,18 @@ class Question(Base):
     source_question_id: Mapped[Optional[UUID]] = column_fk(
         target=f"{TargetTable.QUESTIONS.fq_name}.id", ondelete="SET NULL", nullable=True
     )
+    dependency_mode: Mapped[str] = column_short_text(length=10, default="AND")
     updated_at: Mapped[datetime] = column_updated_at()
 
     section: Mapped["Section"] = relationship("Section", back_populates="questions")
+
+    loop_references: Mapped[List["QuestionLoopReference"]] = relationship(
+        "QuestionLoopReference",
+        foreign_keys="QuestionLoopReference.question_id",
+        back_populates="question",
+        order_by="QuestionLoopReference.display_order",
+        cascade="all, delete-orphan",
+    )
 
     card_template: Mapped["CardTemplate"] = relationship(
         "CardTemplate",
@@ -282,6 +292,59 @@ class Question(Base):
         "Criterion",
         primaryjoin="foreign(Criterion.question_id) == Question.id",
         viewonly=True,
+    )
+
+
+class QuestionLoopReference(Base):
+    """
+    Vincula una pregunta bucle destino con N preguntas bucle origen (HU-01)
+    y opcionalmente una condición sobre un campo interno del bucle origen (HU-09).
+    """
+
+    __tablename__ = ExtendedFormTargetTable.QUESTION_LOOP_REFERENCES.table
+    __table_args__ = (
+        UniqueConstraint(
+            "question_id", "source_question_id", name="uq_qlr_question_source"
+        ),
+        {"schema": ExtendedFormTargetTable.QUESTION_LOOP_REFERENCES.schema},
+    )
+
+    question_id: Mapped[UUID] = column_fk(
+        target=f"{TargetTable.QUESTIONS.fq_name}.id", ondelete="CASCADE"
+    )
+    source_question_id: Mapped[UUID] = column_fk(
+        target=f"{TargetTable.QUESTIONS.fq_name}.id", ondelete="CASCADE"
+    )
+    display_order: Mapped[int] = column_integer(default=0)
+
+    condition_field_id: Mapped[Optional[UUID]] = column_fk(
+        target=f"{TargetTable.FIELDS.fq_name}.id", ondelete="SET NULL", nullable=True
+    )
+    condition_choice_id: Mapped[Optional[UUID]] = column_fk(
+        target=f"{TargetTable.FIELD_CHOICES.fq_name}.id",
+        ondelete="SET NULL",
+        nullable=True,
+    )
+    condition_value: Mapped[Optional[str]] = column_short_text(
+        length=255, nullable=True
+    )
+
+    question: Mapped["Question"] = relationship(
+        "Question",
+        foreign_keys=[question_id],
+        back_populates="loop_references",
+    )
+    source_question: Mapped["Question"] = relationship(
+        "Question",
+        foreign_keys=[source_question_id],
+    )
+    condition_field: Mapped[Optional["Field"]] = relationship(
+        "Field",
+        foreign_keys=[condition_field_id],
+    )
+    condition_choice: Mapped[Optional["FieldChoice"]] = relationship(
+        "FieldChoice",
+        foreign_keys=[condition_choice_id],
     )
 
 

@@ -23,6 +23,7 @@ from shared.models import (
     Form,
     FormResult,
     Question,
+    QuestionLoopReference,
     Section,
     Submission,
     SystemRole,
@@ -38,6 +39,7 @@ from schemas.forms import (
     CreateFormRequest,
     CreateQuestionRequest,
     CreateSectionRequest,
+    QuestionLoopReferenceRequest,
 )
 
 from .errors import (
@@ -99,9 +101,9 @@ class FormService:
 
         try:
             await uow.session.flush()
-            await self._create_dependencies(uow, pending)
+            await self._create_dependencies(uow, pending, criteria)
             self._create_criteria(uow, criteria)
-            self._link_sources(criteria)
+            self._link_sources(uow, criteria)
             await uow.session.flush()
         except IntegrityError as e:
             logger.error(f"Form creation integrity error: {e.orig}")
@@ -221,9 +223,9 @@ class FormService:
 
         try:
             await uow.session.flush()
-            await self._create_dependencies(uow, pending)
+            await self._create_dependencies(uow, pending, criteria)
             self._create_criteria(uow, criteria)
-            self._link_sources(criteria)
+            self._link_sources(uow, criteria)
             await uow.session.flush()
         except IntegrityError as e:
             logger.error(f"Form update integrity error: {e.orig}")
@@ -292,50 +294,127 @@ class FormService:
                 )
             )
 
-    def _link_sources(self, built: list) -> None:
+    def _link_sources(self, uow: FormDesignUoW, built: list) -> None:
         """
-        Resuelve `source_question_code` -> `questions.source_question_id`. La pregunta origen
-        debe ser un bucle distinto, de código único en el formulario, y las referencias no
-        pueden formar ciclos (A -> B -> A). Se puede encadenar (C -> B -> A).
+        Resuelve las referencias bucle (`loop_references`, `source_question_codes` o
+        `source_question_code`) -> `forms.question_loop_references` y `questions.source_question_id`.
+        Permite N preguntas bucle origen sin duplicados ni ciclos (DAG), y condición opcional
+        por campo interno del bucle origen (HU-09).
         """
         by_code: dict[str, list[Question]] = {}
         for question, _ in built:
             by_code.setdefault(question.code, []).append(question)
 
-        parent_of: dict[int, Question] = {}
+        parents_of: dict[int, list[Question]] = {}
         for question, data in built:
-            code = data.source_question_code
-            if not code:
+            refs: list[QuestionLoopReferenceRequest] = list(data.loop_references or [])
+            if not refs and data.source_question_codes:
+                refs = [
+                    QuestionLoopReferenceRequest(source_question_code=c)
+                    for c in data.source_question_codes
+                    if c
+                ]
+            if not refs and data.source_question_code:
+                refs = [QuestionLoopReferenceRequest(source_question_code=data.source_question_code)]
+            if not refs:
                 continue
             if not question.is_loop:
                 raise QuestionSourceError(
-                    f"Question '{data.code}' has a source question, so it must be a loop question."
+                    f"Question '{data.code}' has source questions, so it must be a loop question."
                 )
-            candidates = by_code.get(code, [])
-            if len(candidates) != 1:
-                raise QuestionSourceError(
-                    f"Question '{data.code}': source question '{code}' "
-                    + ("does not exist." if not candidates else "is ambiguous (repeated code).")
+
+            seen_codes: set[str] = set()
+            resolved_sources: list[Question] = []
+            for idx, ref in enumerate(refs):
+                code = ref.source_question_code
+                if code in seen_codes:
+                    raise QuestionSourceError(
+                        f"Question '{data.code}': duplicate source question '{code}'."
+                    )
+                seen_codes.add(code)
+                candidates = by_code.get(code, [])
+                if len(candidates) != 1:
+                    raise QuestionSourceError(
+                        f"Question '{data.code}': source question '{code}' "
+                        + ("does not exist." if not candidates else "is ambiguous (repeated code).")
+                    )
+                source = candidates[0]
+                if source is question:
+                    raise QuestionSourceError(f"Question '{data.code}' cannot be its own source.")
+                if not source.is_loop:
+                    raise QuestionSourceError(
+                        f"Question '{data.code}': source question '{code}' must be a loop question."
+                    )
+
+                cond_field_id = None
+                cond_choice_id = None
+                cond_value = ref.condition_value
+                if ref.condition_field_code:
+                    source_fields = [
+                        f
+                        for g in (source.card_template.field_groups if source.card_template else [])
+                        for f in g.fields
+                    ]
+                    cond_field = next(
+                        (f for f in source_fields if f.code == ref.condition_field_code), None
+                    )
+                    if cond_field is None:
+                        raise QuestionSourceError(
+                            f"Question '{data.code}': condition field '{ref.condition_field_code}' "
+                            f"not found in source question '{code}'."
+                        )
+                    cond_field_id = cond_field.id
+                    if ref.condition_choice_code:
+                        choice = next(
+                            (c for c in cond_field.field_choices if c.code == ref.condition_choice_code),
+                            None,
+                        )
+                        if choice is None:
+                            raise QuestionSourceError(
+                                f"Question '{data.code}': condition choice '{ref.condition_choice_code}' "
+                                f"not found in field '{ref.condition_field_code}'."
+                            )
+                        cond_choice_id = choice.id
+                        if cond_value is None:
+                            cond_value = choice.code
+
+                uow.session.add(
+                    QuestionLoopReference(
+                        question_id=question.id,
+                        source_question_id=source.id,
+                        display_order=idx,
+                        condition_field_id=cond_field_id,
+                        condition_choice_id=cond_choice_id,
+                        condition_value=cond_value,
+                    )
                 )
-            source = candidates[0]
-            if source is question:
-                raise QuestionSourceError(f"Question '{data.code}' cannot be its own source.")
-            if not source.is_loop:
-                raise QuestionSourceError(
-                    f"Question '{data.code}': source question '{code}' must be a loop question."
-                )
-            question.source_question_id = source.id
-            parent_of[id(question)] = source
+                resolved_sources.append(source)
+
+            question.source_question_id = resolved_sources[0].id
+            parents_of[id(question)] = resolved_sources
+
+        # DFS cycle check across all loop references
+        visiting: set[int] = set()
+        visited: set[int] = set()
+
+        def has_cycle(qid: int) -> bool:
+            if qid in visiting:
+                return True
+            if qid in visited:
+                return False
+            visiting.add(qid)
+            for parent in parents_of.get(qid, ()):
+                if has_cycle(id(parent)):
+                    return True
+            visiting.remove(qid)
+            visited.add(qid)
+            return False
 
         for question, data in built:
-            seen, node = {id(question)}, parent_of.get(id(question))
-            while node is not None:
-                if id(node) in seen:
-                    raise QuestionSourceError(
-                        f"Question '{data.code}' has a circular chain of source questions."
-                    )
-                seen.add(id(node))
-                node = parent_of.get(id(node))
+            if has_cycle(id(question)):
+                raise QuestionSourceError(
+                    f"Question '{data.code}' has a circular chain of source questions."
+                )
 
     async def _build_section(
         self, uow: FormDesignUoW, section_data: CreateSectionRequest, form_id: UUID,
@@ -380,7 +459,7 @@ class FormService:
             criteria.append((question, question_data))
             section.questions.append(question)
             built[question_data.code] = question
-            if question_data.depends_on:
+            if question_data.dependencies or question_data.depends_on:
                 pending.append((question_data, question, built))
 
         return section
@@ -396,6 +475,7 @@ class FormService:
             required=question_data.required,
             is_loop=question_data.is_loop,
             display_order=question_data.display_order,
+            dependency_mode=question_data.dependency_mode,
         )
 
         question.card_template = await self._build_card_template(
@@ -456,6 +536,7 @@ class FormService:
             description=field_data.description,
             required=field_data.required,
             display_order=field_data.display_order,
+            max_choices=field_data.max_choices if field_type.code == "multi_choice" else None,
             field_type=field_type,
         )
 
@@ -590,13 +671,13 @@ class FormService:
                 FieldRule(rule_type_id=rule_type.id, rule_value=value, error_message=message)
             )
 
-    async def _create_dependencies(self, uow: FormDesignUoW, pending: list) -> None:
+    async def _create_dependencies(
+        self, uow: FormDesignUoW, pending: list, all_built: list | None = None
+    ) -> None:
         """
-        Crea `rules.field_dependencies` para las preguntas con `depends_on`.
-        Cada campo de la tarjeta de la pregunta dependiente (p. ej. el bucle 1.1)
-        queda oculto hasta que el campo Sí/No de la pregunta padre (p. ej. 1)
-        tenga el valor esperado: operador `eq`, expected_value {"value": bool}.
-        `pending` = [(request, question, preguntas ya construidas de su sección)].
+        Crea `rules.field_dependencies` para las preguntas con `dependencies` o `depends_on`.
+        Soporta múltiples dependencias (AND/OR en `Question.dependency_mode`), referencias
+        en cualquier sección del formulario y tipos `boolean`, `single_choice` y `multi_choice`.
         """
         if not pending:
             return
@@ -605,33 +686,79 @@ class FormService:
         if not operator:
             raise RelationalOperatorNotFoundError()
 
+        global_by_code: dict[str, list[Question]] = {}
+        for q, _ in all_built or []:
+            global_by_code.setdefault(q.code, []).append(q)
+
         for qdata, question, by_code in pending:
-            dep = qdata.depends_on
-            parent = by_code.get(dep.question_code)
-            parent_fields = [
-                f
-                for g in (parent.card_template.field_groups if parent else [])
-                for f in g.fields
-            ]
-            if (
-                not parent
-                or len(parent_fields) != 1
-                or parent_fields[0].field_type.code != "boolean"
-            ):
-                raise QuestionDependencyError(
-                    f"Question '{qdata.code}' depends on '{dep.question_code}', which must "
-                    "be a Yes/No question of the same section."
-                )
-            for group in question.card_template.field_groups:
-                for target in group.fields:
-                    uow.session.add(
-                        FieldDependency(
-                            target_field_id=target.id,
-                            depends_on_field_id=parent_fields[0].id,
-                            relational_operator_id=operator.id,
-                            expected_value={"value": dep.expected_value},
+            deps = list(qdata.dependencies or [])
+            if not deps and qdata.depends_on:
+                deps = [qdata.depends_on]
+
+            for dep in deps:
+                parent = by_code.get(dep.question_code)
+                if parent is None:
+                    candidates = global_by_code.get(dep.question_code, [])
+                    if len(candidates) == 1:
+                        parent = candidates[0]
+                    elif len(candidates) > 1:
+                        raise QuestionDependencyError(
+                            f"Question '{qdata.code}': parent '{dep.question_code}' is ambiguous across sections."
                         )
+
+                parent_fields = [
+                    f
+                    for g in (parent.card_template.field_groups if parent else [])
+                    for f in g.fields
+                ]
+                if not parent or not parent_fields:
+                    raise QuestionDependencyError(
+                        f"Question '{qdata.code}' depends on '{dep.question_code}', which does not exist or has no fields."
                     )
+
+                parent_field = (
+                    next((f for f in parent_fields if f.code == dep.field_code), None)
+                    if dep.field_code
+                    else parent_fields[0]
+                )
+                if parent_field is None:
+                    raise QuestionDependencyError(
+                        f"Question '{qdata.code}': field '{dep.field_code}' not found in parent '{dep.question_code}'."
+                    )
+
+                ftype = parent_field.field_type.code
+                if ftype == "boolean":
+                    if not isinstance(dep.expected_value, bool):
+                        raise QuestionDependencyError(
+                            f"Question '{qdata.code}': boolean parent '{dep.question_code}' requires a boolean expected_value."
+                        )
+                elif ftype in ("single_choice", "multi_choice"):
+                    valid_codes = {c.code for c in parent_field.field_choices}
+                    vals = (
+                        dep.expected_value
+                        if isinstance(dep.expected_value, list)
+                        else [dep.expected_value]
+                    )
+                    if not vals or any(not isinstance(v, str) or v not in valid_codes for v in vals):
+                        raise QuestionDependencyError(
+                            f"Question '{qdata.code}': expected_value {dep.expected_value!r} does not match choices of '{dep.question_code}'."
+                        )
+                else:
+                    raise QuestionDependencyError(
+                        f"Question '{qdata.code}' depends on '{dep.question_code}' (type '{ftype}'), "
+                        "which is not supported for dependencies."
+                    )
+
+                for group in question.card_template.field_groups:
+                    for target in group.fields:
+                        uow.session.add(
+                            FieldDependency(
+                                target_field_id=target.id,
+                                depends_on_field_id=parent_field.id,
+                                relational_operator_id=operator.id,
+                                expected_value={"value": dep.expected_value},
+                            )
+                        )
 
     def _build_field_choice(self, choice_data: CreateFieldChoiceRequest) -> FieldChoice:
         choice = FieldChoice(

@@ -3,10 +3,12 @@ import {
   FieldChoice,
   FieldTree,
   FormField,
+  FormLoopReference,
   FormQuestion,
   FormSection,
   FormTree,
   IIPForm,
+  QuestionDependency,
   QuestionKind,
   QuestionTree,
   SectionTree,
@@ -205,6 +207,20 @@ export interface SourceCandidate {
   path: string;
 }
 
+/** Referencias bucle normalizadas (soporta N referencias en `loop_references` o legacy `source_question_id`). */
+export const questionLoopRefs = (q: FormQuestion): FormLoopReference[] => {
+  if (q.loop_references && q.loop_references.length > 0) return q.loop_references;
+  if (q.source_question_id) return [{ source_question_id: q.source_question_id, display_order: 0 }];
+  return [];
+};
+
+/** Dependencias normalizadas (soporta múltiples en `dependencies` o legacy `depends_on`). */
+export const questionDeps = (q: FormQuestion): QuestionDependency[] => {
+  if (q.dependencies && q.dependencies.length > 0) return q.dependencies;
+  if (q.depends_on) return [q.depends_on];
+  return [];
+};
+
 /**
  * Preguntas bucle que `q` puede usar como origen de sus tarjetas: cualquier otro bucle del
  * formulario (de cualquier componente) que no dependa, directa o indirectamente, de `q`.
@@ -227,13 +243,13 @@ export const sourceCandidates = (form: IIPForm, q: FormQuestion): SourceCandidat
       )
     )
   );
-  const dependsOnQ = (x: FormQuestion): boolean => {
-    const seen = new Set<string>();
-    let node: FormQuestion | undefined = x;
-    while (node && !seen.has(node.id)) {
-      if (node.id === q.id) return true;
-      seen.add(node.id);
-      node = node.source_question_id ? all.get(node.source_question_id) : undefined;
+  const dependsOnQ = (x: FormQuestion, visiting = new Set<string>()): boolean => {
+    if (x.id === q.id) return true;
+    if (visiting.has(x.id)) return false;
+    visiting.add(x.id);
+    for (const ref of questionLoopRefs(x)) {
+      const src = all.get(ref.source_question_id);
+      if (src && dependsOnQ(src, visiting)) return true;
     }
     return false;
   };
@@ -396,16 +412,19 @@ export interface FormIssue {
 export const findFormIssue = (form: IIPForm): FormIssue | null => {
   const byId = new Map<string, FormQuestion>();
   allIndicators(form).forEach((ind) => (ind.questions ?? []).forEach((q) => byId.set(q.id, q)));
-  const sourceOf = (q: FormQuestion) => (q.source_question_id ? byId.get(q.source_question_id) : undefined);
-  /** Cadena de preguntas origen a partir de q (se detiene al repetir). */
-  const sourceChain = (q: FormQuestion): string[] => {
-    const out: string[] = [];
-    let node = sourceOf(q);
-    while (node && !out.includes(node.id)) {
-      out.push(node.id);
-      node = sourceOf(node);
-    }
-    return out;
+  const hasLoopCycle = (start: FormQuestion): boolean => {
+    const visiting = new Set<string>();
+    const dfs = (node: FormQuestion): boolean => {
+      if (visiting.has(node.id)) return true;
+      visiting.add(node.id);
+      for (const ref of questionLoopRefs(node)) {
+        const src = byId.get(ref.source_question_id);
+        if (src && dfs(src)) return true;
+      }
+      visiting.delete(node.id);
+      return false;
+    };
+    return dfs(start);
   };
   if (!form.sections.length) return { message: 'El formulario necesita al menos un componente.', c: 0, v: null, i: null };
   const labelOk = (s: string | undefined | null) => !!s && s.trim().length > 0 && s.length <= 255;
@@ -437,18 +456,27 @@ export const findFormIssue = (form: IIPForm): FormIssue | null => {
           if ((q.grading_guide ?? '').length > 4096) return at(`${qn}: la guía de calificación es demasiado larga.`, q.id);
           const kind = kindOf(q);
           const fields = questionFields(q);
-          if (q.depends_on) {
-            const parent = qs.find((p) => p.id === q.depends_on!.question_id);
-            if (!parent || kindOf(parent) !== 'boolean' || qs.indexOf(parent) > qs.indexOf(q))
-              return at(`${qn}: la pregunta Sí/No de la que depende debe estar antes, en el mismo indicador.`, q.id);
+          const deps = questionDeps(q);
+          for (const dep of deps) {
+            const parent = byId.get(dep.question_id);
+            if (!parent || parent.id === q.id) {
+              return at(`${qn}: la pregunta origen de la dependencia no existe o es la misma pregunta.`, q.id);
+            }
           }
           if (kind === 'loop') {
-            if (q.source_question_id) {
-              const src = sourceOf(q);
+            const refs = questionLoopRefs(q);
+            const seenRefs = new Set<string>();
+            for (const ref of refs) {
+              if (seenRefs.has(ref.source_question_id)) {
+                return at(`${qn}: no puede referenciar la misma pregunta bucle dos veces.`, q.id);
+              }
+              seenRefs.add(ref.source_question_id);
+              const src = byId.get(ref.source_question_id);
               if (!src || kindOf(src) !== 'loop' || src.id === q.id)
                 return at(`${qn}: la pregunta origen de las tarjetas no existe o no es una pregunta bucle.`, q.id);
-              if (sourceChain(q).includes(q.id))
-                return at(`${qn}: las preguntas origen forman un ciclo.`, q.id);
+            }
+            if (refs.length > 0 && hasLoopCycle(q)) {
+              return at(`${qn}: las preguntas origen forman un ciclo.`, q.id);
             }
             if (!fields.length) return at(`${qn}: agregue al menos un campo a la tarjeta.`, q.id);
           }
@@ -506,10 +534,54 @@ const FIELD_TYPE_API: Record<FormField['field_type_code'], string> = {
 /** IIPForm → cuerpo de POST /public/forms (CreateFormRequest del Core). */
 export const toCreateFormRequest = (form: IIPForm) => {
   const codeOfQuestion = new Map<string, string>();
-  allIndicators(form).forEach((ind) => (ind.questions ?? []).forEach((q) => codeOfQuestion.set(q.id, q.code)));
-  const questionReq = (q: FormQuestion, order: number, siblings: FormQuestion[]) => {
-    const parent = q.depends_on ? siblings.find((p) => p.id === q.depends_on!.question_id) : undefined;
+  const questionById = new Map<string, FormQuestion>();
+  allIndicators(form).forEach((ind) =>
+    (ind.questions ?? []).forEach((q) => {
+      codeOfQuestion.set(q.id, q.code);
+      questionById.set(q.id, q);
+    })
+  );
+  const questionReq = (q: FormQuestion, order: number) => {
     const kind = kindOf(q);
+    const deps = questionDeps(q)
+      .map((d) => {
+        const parent = questionById.get(d.question_id);
+        if (!parent) return null;
+        const pFields = questionFields(parent);
+        const pField = d.field_id ? pFields.find((f) => f.id === d.field_id) : pFields[0];
+        return {
+          question_code: parent.code,
+          field_code: pField?.code ?? null,
+          operator_code: d.operator_code ?? 'eq',
+          expected_value: d.value,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    const refs =
+      kind === 'loop'
+        ? questionLoopRefs(q)
+            .map((r) => {
+              const src = questionById.get(r.source_question_id);
+              if (!src) return null;
+              const srcFields = questionFields(src);
+              const condField = r.condition_field_id
+                ? srcFields.find((f) => f.id === r.condition_field_id)
+                : undefined;
+              const condChoice =
+                condField && r.condition_choice_id
+                  ? (condField.choices ?? []).find((c) => c.id === r.condition_choice_id)
+                  : undefined;
+              return {
+                source_question_code: src.code,
+                condition_field_code: condField?.code ?? null,
+                condition_choice_code: condChoice?.code ?? null,
+                condition_value: r.condition_value ?? null,
+              };
+            })
+            .filter((x): x is NonNullable<typeof x> => x !== null)
+        : [];
+
     return {
       code: q.code,
       label: q.label,
@@ -520,8 +592,12 @@ export const toCreateFormRequest = (form: IIPForm) => {
       display_order: order,
       weight: Number((q.weight ?? 0).toFixed(2)),
       grading_guide: q.grading_guide?.trim() || null,
-      depends_on: parent ? { question_code: parent.code, expected_value: q.depends_on!.value } : null,
-      source_question_code: kind === 'loop' && q.source_question_id ? codeOfQuestion.get(q.source_question_id) ?? null : null,
+      depends_on: deps[0] ?? null,
+      dependencies: deps,
+      dependency_mode: q.dependency_mode ?? 'AND',
+      source_question_code: refs[0]?.source_question_code ?? null,
+      source_question_codes: refs.map((r) => r.source_question_code),
+      loop_references: refs,
       card_template: {
         code: q.card_template.code,
         label: q.card_template.label || q.label,
@@ -546,6 +622,7 @@ export const toCreateFormRequest = (form: IIPForm) => {
             unit: f.field_type_code === 'numeric' ? (f.unit?.trim() || null) : null,
             min_value: f.field_type_code === 'numeric' ? (f.min_value ?? 0) : null,
             max_value: f.field_type_code === 'numeric' ? (f.max_value ?? null) : null,
+            max_choices: f.field_type_code === 'multichoice' ? (f.max_choices ?? null) : null,
             field_choices: (f.choices ?? []).map((c, ci) => ({
               code: c.code,
               label: c.label,
@@ -575,7 +652,7 @@ export const toCreateFormRequest = (form: IIPForm) => {
     display_order: order,
     section_type_code: LEVELS[depth],
     // Solo los indicadores (nivel 2) tienen preguntas; componentes y variables solo hijos.
-    questions: depth === 2 ? (s.questions ?? []).map((q, i) => questionReq(q, i, s.questions ?? [])) : [],
+    questions: depth === 2 ? (s.questions ?? []).map((q, i) => questionReq(q, i)) : [],
     children: depth < 2 ? (s.children ?? []).map((c, i) => sectionReq(c, i, (depth + 1) as 1 | 2)) : [],
   });
 
@@ -622,6 +699,7 @@ export const fromFormTree = (tree: FormTree): IIPForm => {
       unit: type === 'numeric' ? (f.unit ?? undefined) : undefined,
       min_value: type === 'numeric' ? (f.min_value ?? 0) : undefined,
       max_value: type === 'numeric' ? (f.max_value ?? undefined) : undefined,
+      max_choices: type === 'multichoice' ? (f.max_choices ?? null) : undefined,
     };
   };
 
@@ -643,8 +721,36 @@ export const fromFormTree = (tree: FormTree): IIPForm => {
           ? 'share_info'
           : fieldTypeToKind(firstType),
       is_required: q.required,
-      depends_on: q.depends_on ? { question_id: q.depends_on.question_id, value: q.depends_on.expected_value } : null,
+      depends_on: q.depends_on
+        ? {
+            question_id: q.depends_on.question_id,
+            field_id: q.depends_on.field_id ?? null,
+            operator_code: q.depends_on.operator_code ?? 'eq',
+            value: q.depends_on.expected_value,
+          }
+        : null,
+      dependencies: (q.dependencies ?? (q.depends_on ? [q.depends_on] : [])).map((d) => ({
+        question_id: d.question_id,
+        field_id: d.field_id ?? null,
+        operator_code: d.operator_code ?? 'eq',
+        value: d.value ?? (d as any).expected_value,
+      })),
+      dependency_mode: q.dependency_mode ?? 'AND',
       source_question_id: q.source_question_id ?? null,
+      loop_references: (
+        q.loop_references && q.loop_references.length > 0
+          ? q.loop_references
+          : q.source_question_id
+            ? [{ id: q.source_question_id, source_question_id: q.source_question_id, display_order: 0 }]
+            : []
+      ).map((r) => ({
+        id: r.id,
+        source_question_id: r.source_question_id,
+        display_order: r.display_order ?? 0,
+        condition_field_id: r.condition_field_id ?? null,
+        condition_choice_id: r.condition_choice_id ?? null,
+        condition_value: r.condition_value ?? null,
+      })),
       card_template: {
         id: q.card_template?.id ?? uid('ct'),
         code: q.card_template?.code ?? `CT_${q.code}`,

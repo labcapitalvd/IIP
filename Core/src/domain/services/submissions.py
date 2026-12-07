@@ -13,7 +13,9 @@ from shared.models import (
     FieldRule,
     FieldType,
     File,
+    FieldDependency,
     Question,
+    QuestionLoopReference,
     RuleType,
     Section,
     Submission,
@@ -246,6 +248,13 @@ class SubmissionService:
                         )
                 elif item_type == "multi_choice":
                     chosen_set = set(it.value)
+                    field_max = await session.scalar(
+                        select(Field.max_choices).where(Field.id == it.field_id)
+                    )
+                    if field_max is not None and len(chosen_set) > field_max:
+                        raise SubmissionInvalidError(
+                            f"Field {it.field_id} allows at most {field_max} choice(s), got {len(chosen_set)}."
+                        )
                     for cid in chosen_set:
                         choice = choice_map.get(cid)
                         if choice is None or choice.field_id != it.field_id:
@@ -340,20 +349,23 @@ class SubmissionService:
                         )
                     seen_hashes.add(fhash)
 
-        await self._validate_links(uow, form_id, items)
+        await self._validate_links(uow, form_id, items, as_draft=as_draft)
 
     async def _validate_links(
-        self, uow: SubmissionUoW, form_id: UUID, items: list[SubmissionItemIn]
+        self,
+        uow: SubmissionUoW,
+        form_id: UUID,
+        items: list[SubmissionItemIn],
+        *,
+        as_draft: bool = False,
     ) -> None:
         """
-        Las preguntas con pregunta origen exigen que cada tarjeta indique (`parent_ref`)
-        una tarjeta del mismo envío que pertenezca a esa pregunta origen; las demás
-        preguntas no pueden traer `parent_ref`. `ref` no puede repetirse.
+        Valida referencias entre tarjetas bucle (`QuestionLoopReference` / `source_question_id`),
+        condiciones por campo interno (HU-09) y obligatoriedad de preguntas origen (HU-01).
         """
         cards = [i for i in items if isinstance(i, CardEntryAnswerIn)]
-        if not cards:
+        if not cards and as_draft:
             return
-
         refs: dict[str, CardEntryAnswerIn] = {}
         for c in cards:
             if c.ref:
@@ -361,33 +373,91 @@ class SubmissionService:
                     raise SubmissionInvalidError(f"Card reference '{c.ref}' is repeated.")
                 refs[c.ref] = c
 
-        sources = dict(
-            (
-                await uow.session.execute(
-                    select(Question.id, Question.source_question_id)
-                    .join(Section, Section.id == Question.section_id)
-                    .where(
-                        Section.form_id == form_id,
-                        Question.id.in_({c.question_id for c in cards}),
-                    )
-                )
-            ).all()
-        )
+        questions = (
+            await uow.session.execute(
+                select(Question)
+                .join(Section, Section.id == Question.section_id)
+                .options(selectinload(Question.loop_references))
+                .where(Section.form_id == form_id)
+            )
+        ).scalars().all()
+        q_map = {q.id: q for q in questions}
 
         for c in cards:
-            source = sources.get(c.question_id)
-            if source is None:
+            q = q_map.get(c.question_id)
+            loop_refs = list(q.loop_references) if q else []
+            allowed: dict[UUID, QuestionLoopReference | None] = {
+                r.source_question_id: r for r in loop_refs
+            }
+            if not allowed and q and q.source_question_id is not None:
+                allowed[q.source_question_id] = None
+
+            if not allowed:
                 if c.parent_ref:
                     raise SubmissionInvalidError(
                         f"Card '{c.title}' cannot hang from another card: its question has no source question."
                     )
                 continue
+
             parent = refs.get(c.parent_ref) if c.parent_ref else None
             if parent is None:
                 raise SubmissionInvalidError(
-                    f"Card '{c.title}' must reference a card (`parent_ref`) of its source question."
+                    f"Card '{c.title}' must reference a card (`parent_ref`) of a configured source question."
                 )
-            if parent.question_id != source:
+            if parent.question_id not in allowed:
                 raise SubmissionInvalidError(
-                    f"Card '{c.title}' references a card that is not from its source question."
+                    f"Card '{c.title}' references a card that is not from its source questions."
                 )
+
+            ref_rule = allowed[parent.question_id]
+            if ref_rule is not None and ref_rule.condition_field_id is not None:
+                cond_ans = next(
+                    (it for it in parent.answers if it.field_id == ref_rule.condition_field_id),
+                    None,
+                )
+                matched = False
+                if cond_ans is not None:
+                    if ref_rule.condition_choice_id is not None:
+                        matched = getattr(cond_ans, "value", None) == ref_rule.condition_choice_id
+                    elif ref_rule.condition_value is not None:
+                        val = getattr(cond_ans, "value", None)
+                        matched = str(val).lower() == ref_rule.condition_value.lower()
+                    else:
+                        matched = True
+                if not matched:
+                    raise SubmissionInvalidError(
+                        f"Card '{c.title}' references a source card that does not satisfy the configured condition."
+                    )
+
+        if not as_draft:
+            cards_by_q: dict[UUID, list[CardEntryAnswerIn]] = {}
+            for c in cards:
+                cards_by_q.setdefault(c.question_id, []).append(c)
+
+            # Check if a required source loop referenced by another loop has 0 cards
+            # (skipping sources that are themselves conditionally hidden by FieldDependency)
+            dep_question_ids = set(
+                (
+                    await uow.session.execute(
+                        select(CardTemplate.question_id)
+                        .join(FieldGroup, FieldGroup.card_template_id == CardTemplate.id)
+                        .join(Field, Field.field_group_id == FieldGroup.id)
+                        .join(FieldDependency, FieldDependency.target_field_id == Field.id)
+                    )
+                ).scalars().all()
+            )
+            for q in questions:
+                ref_source_ids = [r.source_question_id for r in q.loop_references]
+                if not ref_source_ids and q.source_question_id is not None:
+                    ref_source_ids = [q.source_question_id]
+                for src_id in ref_source_ids:
+                    src_q = q_map.get(src_id)
+                    if (
+                        src_q is not None
+                        and src_q.required
+                        and src_q.id not in dep_question_ids
+                        and len(cards_by_q.get(src_id, [])) == 0
+                    ):
+                        raise SubmissionInvalidError(
+                            f"Debe registrar al menos una ficha en la pregunta origen obligatoria '{src_q.label}'."
+                        )

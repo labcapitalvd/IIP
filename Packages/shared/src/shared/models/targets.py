@@ -99,3 +99,9 @@ class DriveTargetTable:
     DRIVE_UPLOAD_SESSIONS = TableInfo("drive_upload_sessions", "files")
     DRIVE_ACCESS_GRANTS = TableInfo("drive_access_grants", "files")
     DRIVE_CONFIG = TableInfo("drive_config", "files")
+
+
+class ExtendedFormTargetTable:
+    """Tablas extendidas del esquema forms (fuera de TargetTableEnum)."""
+
+    QUESTION_LOOP_REFERENCES = TableInfo("question_loop_references", "forms")

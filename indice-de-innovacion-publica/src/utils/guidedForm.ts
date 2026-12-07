@@ -1,5 +1,14 @@
-import { FormField, FormQuestion, FormSection, IIPForm } from '../types';
-import { getIndicators, getVariables, kindOf, questionFields, unpackMultiChoice, unpackSingleChoice } from './formTree';
+import { FormField, FormLoopReference, FormQuestion, FormSection, IIPForm, QuestionDependency } from '../types';
+import {
+  getIndicators,
+  getVariables,
+  kindOf,
+  questionDeps,
+  questionFields,
+  questionLoopRefs,
+  unpackMultiChoice,
+  unpackSingleChoice,
+} from './formTree';
 
 /**
  * Lógica pura del asistente de diligenciamiento (sin React):
@@ -83,36 +92,122 @@ export const activeQuestionFields = (q: FormQuestion, answers: Record<string, an
   return fields;
 };
 
-/** Una pregunta con `depends_on` solo aplica si la pregunta de la que depende tiene esa respuesta. */
-export const isQuestionActive = (q: FormQuestion, siblings: FormQuestion[], answers: Record<string, any>): boolean => {
-  if (visibleFields(q).length === 0 && !q.card_template.is_repeatable) return false;
-  if (!q.depends_on) return true;
-  const parent = siblings.find((s) => s.id === q.depends_on!.question_id);
-  const parentField = parent && visibleFields(parent)[0];
+export const evalDependency = (
+  dep: QuestionDependency,
+  allQuestions: FormQuestion[],
+  answers: Record<string, any>
+): boolean => {
+  const parent = allQuestions.find((s) => s.id === dep.question_id);
+  if (!parent) return true;
+  const fields = visibleFields(parent);
+  const parentField = dep.field_id ? fields.find((f) => f.id === dep.field_id) : fields[0];
   if (!parentField) return true;
-  return answers[parentField.id] === q.depends_on.value;
+  const raw = answers[parentField.id];
+
+  if (parentField.field_type_code === 'boolean') {
+    return raw === dep.value;
+  }
+  if (parentField.field_type_code === 'singlechoice') {
+    const { choiceId } = unpackSingleChoice(raw);
+    if (!choiceId) return false;
+    const ch = parentField.choices?.find((c) => c.id === choiceId || c.code === choiceId);
+    const expected = String(dep.value);
+    return ch ? ch.code === expected || ch.id === expected : choiceId === expected;
+  }
+  if (parentField.field_type_code === 'multichoice') {
+    const { choiceIds } = unpackMultiChoice(raw);
+    if (choiceIds.length === 0) return false;
+    const selectedCodes = choiceIds.map((cid) => {
+      const ch = parentField.choices?.find((c) => c.id === cid || c.code === cid);
+      return ch ? ch.code : cid;
+    });
+    const expectedList = Array.isArray(dep.value) ? dep.value.map(String) : [String(dep.value)];
+    if (dep.operator_code === 'all_in') {
+      return expectedList.every((v) => selectedCodes.includes(v));
+    }
+    return expectedList.some((v) => selectedCodes.includes(v));
+  }
+  return raw === dep.value;
 };
 
-export const activeQuestions = (indicator: FormSection, answers: Record<string, any>): FormQuestion[] => {
-  const all = indicator.questions ?? [];
-  return all.filter((q) => isQuestionActive(q, all, answers));
+/** Verifica si una tarjeta origen cumple la condición opcional de filtro (HU-09). */
+export const sourceEntryMatchesRef = (
+  ref: FormLoopReference,
+  entry: { answers: Record<string, any> },
+  sourceQuestion?: FormQuestion
+): boolean => {
+  if (!ref.condition_field_id) return true;
+  const raw = entry.answers[ref.condition_field_id];
+  if (raw === undefined || raw === null || raw === '') return false;
+  if (ref.condition_choice_id) {
+    const { choiceId } = unpackSingleChoice(raw);
+    if (!choiceId) return false;
+    if (choiceId === ref.condition_choice_id) return true;
+    const condField = sourceQuestion ? visibleFields(sourceQuestion).find((f) => f.id === ref.condition_field_id) : undefined;
+    const ch = condField?.choices?.find((c) => c.id === choiceId || c.code === choiceId);
+    return Boolean(ch && (ch.id === ref.condition_choice_id || (ref.condition_value && ch.code === ref.condition_value)));
+  }
+  if (ref.condition_value != null && ref.condition_value !== '') {
+    return String(raw).toLowerCase() === ref.condition_value.toLowerCase();
+  }
+  return true;
+};
+
+/** Una pregunta con dependencias solo aplica si se cumplen según `dependency_mode` (AND/OR). */
+export const isQuestionActive = (
+  q: FormQuestion,
+  allQuestions: FormQuestion[],
+  answers: Record<string, any>
+): boolean => {
+  if (visibleFields(q).length === 0 && !q.card_template.is_repeatable) return false;
+  const deps = questionDeps(q);
+  if (deps.length === 0) return true;
+  const results = deps.map((d) => evalDependency(d, allQuestions, answers));
+  return q.dependency_mode === 'OR' ? results.some(Boolean) : results.every(Boolean);
+};
+
+export const activeQuestions = (
+  indicator: FormSection,
+  answers: Record<string, any>,
+  allFormQuestions?: FormQuestion[]
+): FormQuestion[] => {
+  const own = indicator.questions ?? [];
+  const context = allFormQuestions ?? own;
+  return own.filter((q) => isQuestionActive(q, context, answers));
 };
 
 // ---- Validación -------------------------------------------------------------------------
 
 /** Errores de un indicador con las mismas claves que usa la UI (field.id, `${entry.id}_${field.id}` o question.id). */
-export const validateIndicator = (indicator: FormSection, state: AnswerState): Record<string, string> => {
+export const validateIndicator = (
+  indicator: FormSection,
+  state: AnswerState,
+  allFormQuestions?: FormQuestion[]
+): Record<string, string> => {
   const errors: Record<string, string> = {};
-  for (const q of activeQuestions(indicator, state.answers)) {
+  const contextQs = allFormQuestions ?? indicator.questions ?? [];
+  for (const q of activeQuestions(indicator, state.answers, contextQs)) {
     if (q.card_template.is_repeatable) {
       const entries = state.cardEntries[q.id] ?? [];
+      const refs = questionLoopRefs(q);
+      for (const ref of refs) {
+        const src = contextQs.find((x) => x.id === ref.source_question_id);
+        if (src && src.is_required && isQuestionActive(src, contextQs, state.answers)) {
+          const srcEntries = state.cardEntries[src.id] ?? [];
+          if (srcEntries.length === 0) {
+            errors[q.id] = `Debe registrar al menos una ficha en la pregunta origen obligatoria «${src.label || src.code}».`;
+          }
+        }
+      }
       const min = q.card_template.min_entries ?? 0;
-      if (entries.length < min) errors[q.id] = `Debe registrar al menos ${min} ficha(s).`;
+      if (!errors[q.id] && entries.length < min) errors[q.id] = `Debe registrar al menos ${min} ficha(s).`;
       entries.forEach((entry, i) => {
         visibleFields(q).forEach((f) => {
           const val = entry.answers[f.id];
           if (f.field_type_code === 'file' && Array.isArray(val) && val.length > Math.max(1, f.max_files ?? 1)) {
             errors[`${entry.id}_${f.id}`] = `«${f.label}» admite máximo ${Math.max(1, f.max_files ?? 1)} archivo(s) en la ficha #${i + 1}.`;
+          } else if (f.field_type_code === 'multichoice' && f.max_choices != null && unpackMultiChoice(val).choiceIds.length > f.max_choices) {
+            errors[`${entry.id}_${f.id}`] = `No es posible seleccionar más de ${f.max_choices} opciones. Por favor, revise su selección.`;
           } else if ((f.is_required || isFilled(val)) && !isFieldFilled(f, val)) {
             errors[`${entry.id}_${f.id}`] = `«${f.label}» es obligatorio en la ficha #${i + 1}.`;
           }
@@ -123,6 +218,8 @@ export const validateIndicator = (indicator: FormSection, state: AnswerState): R
         const val = state.answers[f.id];
         if (f.field_type_code === 'file' && Array.isArray(val) && val.length > Math.max(1, f.max_files ?? 1)) {
           errors[f.id] = `«${f.label}» admite máximo ${Math.max(1, f.max_files ?? 1)} archivo(s).`;
+        } else if (f.field_type_code === 'multichoice' && f.max_choices != null && unpackMultiChoice(val).choiceIds.length > f.max_choices) {
+          errors[f.id] = `No es posible seleccionar más de ${f.max_choices} opciones. Por favor, revise su selección.`;
         } else if ((f.is_required || isFilled(val)) && !isFieldFilled(f, val)) {
           errors[f.id] = `«${f.label}» es obligatorio.`;
         }
@@ -141,10 +238,15 @@ export interface IndicatorProgress {
   complete: boolean;
 }
 
-export const indicatorProgress = (indicator: FormSection, state: AnswerState): IndicatorProgress => {
+export const indicatorProgress = (
+  indicator: FormSection,
+  state: AnswerState,
+  allFormQuestions?: FormQuestion[]
+): IndicatorProgress => {
   let answered = 0;
   let total = 0;
-  for (const q of activeQuestions(indicator, state.answers)) {
+  const contextQs = allFormQuestions ?? indicator.questions ?? [];
+  for (const q of activeQuestions(indicator, state.answers, contextQs)) {
     if (q.card_template.is_repeatable) {
       total += 1;
       const entries = state.cardEntries[q.id] ?? [];
@@ -156,15 +258,17 @@ export const indicatorProgress = (indicator: FormSection, state: AnswerState): I
       });
     }
   }
-  const complete = answered > 0 && Object.keys(validateIndicator(indicator, state)).length === 0;
+  const complete = answered > 0 && Object.keys(validateIndicator(indicator, state, contextQs)).length === 0;
   return { answered, total, complete };
 };
 
 const percent = (done: number, all: number) => (all === 0 ? 0 : Math.round((done / all) * 100));
 
 /** % de indicadores completos dentro de un conjunto de referencias. */
-export const progressOf = (refs: IndicatorRef[], state: AnswerState): number =>
-  percent(refs.filter((r) => indicatorProgress(r.indicator, state).complete).length, refs.length);
+export const progressOf = (refs: IndicatorRef[], state: AnswerState): number => {
+  const allQs = refs.flatMap((r) => r.indicator.questions ?? []);
+  return percent(refs.filter((r) => indicatorProgress(r.indicator, state, allQs).complete).length, refs.length);
+};
 
 export const refsOfComponent = (refs: IndicatorRef[], componentId: string) =>
   refs.filter((r) => r.component.id === componentId);
