@@ -3,6 +3,7 @@ import React from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useApp } from '../../context/AppContext';
 import { useFormSubmission } from '../../context/FormSubmissionContext';
+import { DueDateBadge } from '../common/DueDateBadge';
 import {
   Building2,
   Sparkles,
@@ -143,7 +144,7 @@ export const EntityDashboard: React.FC<EntityDashboardProps> = ({
                 <span>Radicado Exitosamente</span>
               </span>
             ) : (
-              <div className="flex items-center gap-1.5 text-xs text-slate-500 bg-slate-50 px-3 py-1 rounded-xl border border-slate-200">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 bg-slate-50 px-3 py-1 rounded-xl border border-slate-200">
                 <Calendar className="w-3.5 h-3.5 text-amber-600" />
                 <span>
                   Plazo límite:{' '}
@@ -157,6 +158,7 @@ export const EntityDashboard: React.FC<EntityDashboardProps> = ({
                       : '31 de Octubre, 2026'}
                   </strong>
                 </span>
+                <DueDateBadge dueDate={activeAssignment?.due_date} status={activeAssignment?.status} />
               </div>
             )}
           </div>

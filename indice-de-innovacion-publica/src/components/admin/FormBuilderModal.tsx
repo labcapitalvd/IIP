@@ -1,15 +1,20 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   IIPForm,
+  EntityAssignment,
   FormLoopReference,
   FormSection,
   FormQuestion,
   FormField,
+  FieldDependency,
   QuestionDependency,
   QuestionKind,
   FileTypeInfo,
 } from '../../types';
 import { coreService } from '../../services/coreService';
+import { FormSubmissionProvider } from '../../context/FormSubmissionContext';
+import { useFormEditorSync, type EditorDraftPayload } from '../../hooks/useFormEditorSync';
+import { GuidedDiagnostic } from '../entity/wizard/GuidedDiagnostic';
 import {
   X,
   Loader2,
@@ -17,13 +22,22 @@ import {
   Trash2,
   Pencil,
   AlertCircle,
+  AlertTriangle,
+  ArrowLeft,
   ChevronUp,
   ChevronDown,
   FileText,
   Check,
+  CheckCircle2,
   CornerDownRight,
+  Eye,
   Repeat,
+  RotateCcw,
   Link2,
+  ShieldCheck,
+  PanelLeftClose,
+  PanelLeftOpen,
+  LayoutList,
 } from 'lucide-react';
 import { FORM_ICONS, FormIcon } from '../common/formIcons';
 import {
@@ -33,12 +47,15 @@ import {
   QUESTION_KINDS,
   TARGET_WEIGHT,
   allQuestions,
+  analyzeFormConfig,
   distributeWeightsEvenly,
   formWeight,
   formatWeight,
   getIndicators,
   getVariables,
   isChoiceType,
+  isLoopShareInfoCompanion,
+  isLoopShareInfoPair,
   parseExtensionsInput,
   kindOf,
   questionDeps,
@@ -55,6 +72,8 @@ import {
   findFormIssue,
   scaleWeightsTo100,
   sourceCandidates,
+  type FormCheckItem,
+  type LoopFieldKind,
   type SourceCandidate,
   sectionWeight,
   weightIsComplete,
@@ -64,7 +83,10 @@ interface FormBuilderModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSave: (form: IIPForm) => Promise<IIPForm>;
+  onSaved?: (saved: IIPForm) => void;
   initialForm?: IIPForm | null;
+  asPage?: boolean;
+  editorKey?: string;
 }
 
 const FileTypesCtx = createContext<FileTypeInfo[]>([]);
@@ -74,8 +96,11 @@ const formatSize = (bytes: number) => (bytes >= MB ? `${+(bytes / MB).toFixed(1)
 const formatDate = (iso?: string | null) =>
   iso ? new Date(iso).toLocaleString('es-CO', { dateStyle: 'long', timeStyle: 'short' }) : null;
 
-/** Componente (c), y opcionalmente su variable (v) e indicador (i). */
-type Selection = { c: number; v: number | null; i: number | null };
+/** Filtro activo en el editor: todo el formulario (todos en null), componente, variable, indicador o pregunta. */
+type Selection = { c: number | null; v: number | null; i: number | null; qId: string | null };
+const ALL_SELECTION: Selection = { c: null, v: null, i: null, qId: null };
+const isSameSelection = (a: Selection, b: Selection) =>
+  a.c === b.c && a.v === b.v && a.i === b.i && a.qId === b.qId;
 
 const inputCls =
   'w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs text-slate-900 placeholder-slate-400 focus:outline-hidden focus:border-amber-500 focus:ring-1 focus:ring-amber-500';
@@ -356,6 +381,304 @@ const FileExtras: React.FC<{
   );
 };
 
+const isLocalDepCandidate = (f: FormField) =>
+  f.field_type_code === 'boolean' || f.field_type_code === 'singlechoice' || f.field_type_code === 'multichoice';
+
+const wouldCreateLocalFieldCycle = (targetId: string, candidateParentId: string, allFields: FormField[]): boolean => {
+  if (targetId === candidateParentId) return true;
+  const byId = new Map(allFields.map((x) => [x.id, x]));
+  const seen = new Set<string>();
+  const stack = [candidateParentId];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    if (cur === targetId) return true;
+    if (seen.has(cur)) continue;
+    seen.add(cur);
+    const node = byId.get(cur);
+    for (const d of node?.dependencies ?? []) {
+      stack.push(d.field_id);
+    }
+  }
+  return false;
+};
+
+/** Dependencias de visibilidad locales entre subcampos de una misma pregunta bucle. */
+const LoopFieldDependencies: React.FC<{
+  field: FormField;
+  siblingFields: FormField[];
+  onChange: (updates: Partial<FormField>) => void;
+  pickerOpen: boolean;
+  onClosePicker: () => void;
+  onOpenNewPicker: () => void;
+}> = ({ field, siblingFields, onChange, pickerOpen, onClosePicker, onOpenNewPicker }) => {
+  const deps = field.dependencies ?? [];
+  const depMode = field.dependency_mode ?? 'AND';
+  const eligibleParents = siblingFields.filter(
+    (other) =>
+      other.id !== field.id &&
+      isLocalDepCandidate(other) &&
+      !wouldCreateLocalFieldCycle(field.id, other.id, siblingFields)
+  );
+
+  const [picker, setPicker] = useState<{
+    editIdx: number | null;
+    parentId: string;
+    value: boolean | string;
+    err: string | null;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!pickerOpen) return;
+    if (picker) return;
+    const first = eligibleParents[0];
+    if (!first) {
+      onClosePicker();
+      return;
+    }
+    setPicker({
+      editIdx: null,
+      parentId: first.id,
+      value: first.field_type_code === 'boolean' ? true : (first.choices?.[0]?.code ?? ''),
+      err: null,
+    });
+  }, [pickerOpen]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (deps.length === 0 && !picker) return null;
+
+  const parentById = new Map(siblingFields.map((x) => [x.id, x]));
+
+  const openPicker = (editIdx: number | null) => {
+    if (editIdx !== null && deps[editIdx]) {
+      const existing = deps[editIdx];
+      const val = Array.isArray(existing.value) ? (existing.value[0] ?? '') : existing.value;
+      setPicker({ editIdx, parentId: existing.field_id, value: val, err: null });
+      return;
+    }
+    onOpenNewPicker();
+    const first = eligibleParents[0];
+    if (!first) return;
+    setPicker({
+      editIdx: null,
+      parentId: first.id,
+      value: first.field_type_code === 'boolean' ? true : (first.choices?.[0]?.code ?? ''),
+      err: null,
+    });
+  };
+
+  const closePicker = () => {
+    setPicker(null);
+    onClosePicker();
+  };
+
+  const commitPicker = () => {
+    if (!picker) return;
+    const pf = parentById.get(picker.parentId);
+    if (!pf) return;
+    const others = deps.filter((_, idx) => idx !== picker.editIdx);
+    const valKey = String(picker.value);
+    if (others.some((d) => d.field_id === pf.id && String(d.value) === valKey)) {
+      setPicker({ ...picker, err: 'Ya existe una regla idéntica para ese campo y valor.' });
+      return;
+    }
+    if (
+      (pf.field_type_code === 'boolean' || (pf.field_type_code === 'singlechoice' && depMode === 'AND')) &&
+      others.some((d) => d.field_id === pf.id)
+    ) {
+      setPicker({
+        ...picker,
+        err: `En modo ${depMode}, no puedes agregar dos condiciones distintas sobre el mismo campo ${pf.field_type_code === 'boolean' ? 'Sí/No' : 'de selección única'}.`,
+      });
+      return;
+    }
+    const nextDep: FieldDependency = {
+      field_id: pf.id,
+      operator_code: pf.field_type_code === 'multichoice' ? 'any_in' : 'eq',
+      value: picker.value,
+    };
+    const nextDeps = [...deps];
+    if (picker.editIdx !== null) nextDeps[picker.editIdx] = nextDep;
+    else nextDeps.push(nextDep);
+    onChange({ dependencies: nextDeps, dependency_mode: depMode });
+    closePicker();
+  };
+
+  const removeAt = (idx: number) => {
+    onChange({ dependencies: deps.filter((_, i) => i !== idx) });
+  };
+
+  return (
+    <div className="p-2.5 rounded-xl bg-white border border-amber-200 space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-[11px] font-bold text-amber-800">
+          <CornerDownRight className="w-3.5 h-3.5" /> Condiciones de visibilidad
+          {deps.length > 0 && (
+            <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-900 font-mono text-[10px]">
+              {deps.length} regla(s)
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          {deps.length >= 2 && (
+            <select
+              className={`${inputCls} !w-auto !py-1 text-[11px] font-semibold`}
+              value={depMode}
+              onChange={(e) => onChange({ dependency_mode: e.target.value as 'AND' | 'OR' })}
+            >
+              <option value="AND">Cumplir todas (AND)</option>
+              <option value="OR">Cumplir cualquiera (OR)</option>
+            </select>
+          )}
+          {eligibleParents.length > 0 && !picker && (
+            <button
+              type="button"
+              onClick={() => openPicker(null)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 text-[11px] font-bold"
+            >
+              <Plus className="w-3.5 h-3.5" /> Añadir dependencia
+            </button>
+          )}
+        </div>
+      </div>
+
+      {deps.length > 0 && (
+        <div className="space-y-1.5">
+          {deps.map((d, di) => {
+            const pf = parentById.get(d.field_id);
+            const valLabel =
+              pf?.field_type_code === 'boolean'
+                ? d.value
+                  ? 'Sí'
+                  : 'No'
+                : (pf?.choices?.find((c) => c.code === String(d.value) || c.id === String(d.value))?.label ??
+                  String(d.value));
+            return (
+              <div
+                key={`${d.field_id}-${di}`}
+                className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-[11px]"
+              >
+                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                  {di > 0 && (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-mono font-bold text-[10px]">
+                      {depMode}
+                    </span>
+                  )}
+                  <span className="font-semibold text-slate-800 truncate max-w-[14rem]">
+                    {pf?.label || pf?.code || 'Campo'}
+                  </span>
+                  <span className="text-slate-500">es</span>
+                  <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200 font-semibold text-slate-800">
+                    {valLabel}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => openPicker(di)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 font-semibold"
+                  >
+                    <Pencil className="w-3 h-3" /> Editar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => removeAt(di)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-rose-200 bg-white text-rose-700 hover:bg-rose-50 font-semibold"
+                  >
+                    <Trash2 className="w-3 h-3" /> Quitar
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {picker && (() => {
+        const selPf = parentById.get(picker.parentId) ?? eligibleParents[0];
+        const choices = selPf?.choices ?? [];
+        return (
+          <div className="p-2.5 rounded-lg border border-dashed border-amber-400 bg-amber-50/40 space-y-2 text-[11px]">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-slate-800">
+                {picker.editIdx !== null ? 'Editar dependencia' : 'Nueva regla de dependencia'}
+              </span>
+              <button type="button" onClick={closePicker} className="text-slate-500 hover:underline">
+                Cancelar
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div>
+                <label className={labelCls}>1. Campo del bucle</label>
+                <select
+                  className={inputCls}
+                  value={selPf?.id ?? ''}
+                  onChange={(e) => {
+                    const nextPf = parentById.get(e.target.value);
+                    if (!nextPf) return;
+                    setPicker({
+                      ...picker,
+                      parentId: nextPf.id,
+                      value: nextPf.field_type_code === 'boolean' ? true : (nextPf.choices?.[0]?.code ?? ''),
+                      err: null,
+                    });
+                  }}
+                >
+                  {eligibleParents.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label || p.code}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className={labelCls}>2. Respuesta esperada</label>
+                {selPf?.field_type_code === 'boolean' ? (
+                  <select
+                    className={inputCls}
+                    value={picker.value ? 'true' : 'false'}
+                    onChange={(e) => setPicker({ ...picker, value: e.target.value === 'true', err: null })}
+                  >
+                    <option value="true">Sí</option>
+                    <option value="false">No</option>
+                  </select>
+                ) : (
+                  <select
+                    className={inputCls}
+                    value={String(picker.value)}
+                    onChange={(e) => setPicker({ ...picker, value: e.target.value, err: null })}
+                  >
+                    {choices.map((c) => (
+                      <option key={c.id} value={c.code}>
+                        {c.label || c.code}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            </div>
+            {picker.err && <p className="text-[11px] font-semibold text-rose-700">{picker.err}</p>}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={closePicker}
+                className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-slate-600 font-semibold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={commitPicker}
+                className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 font-bold hover:bg-amber-400"
+              >
+                {picker.editIdx !== null ? 'Guardar cambios' : 'Agregar regla'}
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+    </div>
+  );
+};
+
 /** Opciones, unidad y rango propios del tipo de campo. */
 const FieldTypeExtras: React.FC<{
   field: FormField;
@@ -389,7 +712,7 @@ const FieldTypeExtras: React.FC<{
     );
   if (field.field_type_code === 'numeric')
     return (
-      <div className="grid grid-cols-3 gap-2">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
         <div>
           <label className={labelCls}>Unidad *</label>
           <input
@@ -618,6 +941,7 @@ const QuestionEditor: React.FC<{
   };
 
   const loopRefs = questionLoopRefs(question);
+  const [openFieldDepId, setOpenFieldDepId] = useState<string | null>(null);
   const [loopPicker, setLoopPicker] = useState<{
     editIdx: number | null;
     sourceId: string;
@@ -743,8 +1067,8 @@ const QuestionEditor: React.FC<{
   };
 
   return (
-    <div id={`q-${question.id}`} className={`rounded-2xl border p-4 space-y-3 ${highlighted ? 'ring-2 ring-rose-500 ' : ''}${isLoop ? 'bg-amber-50/40 border-amber-200 ml-4 sm:ml-8' : 'bg-white border-slate-200'}`}>
-      <div className="flex items-start gap-3">
+    <div id={`q-${question.id}`} className={`rounded-2xl border p-3.5 sm:p-4 space-y-3 ${highlighted ? 'ring-2 ring-rose-500 ' : ''}${isLoop ? 'bg-amber-50/40 border-amber-200 ml-2 sm:ml-4' : 'bg-white border-slate-200'}`}>
+      <div className="flex items-start gap-2.5 sm:gap-3">
         <div
           className={`min-w-9 h-9 px-2 rounded-xl flex items-center justify-center text-xs font-black shrink-0 ${
             isLoop ? 'bg-amber-500 text-slate-950' : 'bg-slate-900 text-amber-400'
@@ -753,8 +1077,8 @@ const QuestionEditor: React.FC<{
           {number}
         </div>
         <div className="flex-1 min-w-0 space-y-3">
-          <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-3">
-            <div>
+          <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_9.5rem] gap-2.5">
+            <div className="min-w-0">
               <label className={labelCls}>Enunciado de la pregunta *</label>
               <textarea
                 className={`${inputCls} min-h-[56px]`}
@@ -768,9 +1092,9 @@ const QuestionEditor: React.FC<{
                 }
               />
             </div>
-            <div className="sm:w-52">
+            <div className="min-w-0">
               <label className={labelCls}>Tipo de pregunta</label>
-              <select className={inputCls} value={kind} onChange={(e) => changeKind(e.target.value as QuestionKind)}>
+              <select className={`${inputCls} truncate`} value={kind} onChange={(e) => changeKind(e.target.value as QuestionKind)}>
                 {QUESTION_KINDS.map((k) => (
                   <option key={k.value} value={k.value}>
                     {k.label}
@@ -798,7 +1122,7 @@ const QuestionEditor: React.FC<{
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-[9rem_1fr] gap-3 p-3 rounded-xl bg-emerald-50/50 border border-emerald-200">
+          <div className="grid grid-cols-1 sm:grid-cols-[7.5rem_minmax(0,1fr)] gap-3 p-3 rounded-xl bg-emerald-50/50 border border-emerald-200">
             <div>
               <label className={labelCls}>Peso (de {TARGET_WEIGHT}) *</label>
               <input
@@ -957,7 +1281,7 @@ const QuestionEditor: React.FC<{
                       Cancelar
                     </button>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2">
                     <div>
                       <label className={labelCls}>1. Componente</label>
                       <select
@@ -1325,98 +1649,225 @@ const QuestionEditor: React.FC<{
                 <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-700">
                   <Repeat className="w-3.5 h-3.5" /> Campos de cada tarjeta (se repite por cada registro)
                 </div>
-                {fields.map((f, fi) => (
-                  <div key={f.id} className="p-3 rounded-xl bg-white border border-slate-200 space-y-2">
-                    <div className="grid grid-cols-1 sm:grid-cols-[1fr_11rem_auto] gap-2 items-end">
-                      <div>
-                        <label className={labelCls}>Campo {fi + 1} *</label>
-                        <input
-                          className={inputCls}
-                          value={f.label}
-                          onChange={(e) => updateField(f.id, { label: e.target.value })}
-                          placeholder="Ej. Número del acto administrativo"
-                        />
-                      </div>
-                      <div>
-                        <label className={labelCls}>Tipo</label>
-                        <select
-                          className={inputCls}
-                          value={f.field_type_code}
-                          onChange={(e) => {
-                            const t = e.target.value as FormField['field_type_code'];
-                            updateField(f.id, {
-                              field_type_code: t,
-                              field_type_id: `ft-${t}`,
-                              choices: isChoiceType(t) ? (f.choices?.length ? f.choices : [newChoice(1), newChoice(2)]) : undefined,
-                              allowed_file_types: t === 'file' ? (f.allowed_file_types ?? []) : undefined,
-                              custom_file_extensions: t === 'file' ? (f.custom_file_extensions ?? []) : undefined,
-                              max_file_size: t === 'file' ? (f.max_file_size ?? DEFAULT_MAX_FILE_SIZE) : undefined,
-                              max_files: t === 'file' ? (f.max_files ?? DEFAULT_MAX_FILES) : undefined,
-                              min_value: t === 'numeric' ? (f.min_value ?? 0) : undefined,
-                              is_card_title: t === 'text' ? Boolean(f.is_card_title) : false,
-                            });
-                          }}
-                        >
-                          {LOOP_FIELD_KINDS.map((k) => (
-                            <option key={k.value} value={k.value}>
-                              {k.label}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div className="flex items-center gap-2 pb-1.5">
-                        <label className="flex items-center gap-1.5 text-[11px] text-slate-600">
-                          <input
-                            type="checkbox"
-                            checked={f.is_required}
-                            onChange={(e) => updateField(f.id, { is_required: e.target.checked })}
-                          />
-                          Obligatorio
-                        </label>
-                        {f.field_type_code === 'text' && (
-                          <label className="flex items-center gap-1.5 text-[11px] text-slate-700 font-medium">
+                {(() => {
+                  const loopItems: Array<{ field: FormField; companion?: FormField; rawIndex: number }> = [];
+                  for (let idx = 0; idx < fields.length; idx += 1) {
+                    if (isLoopShareInfoPair(fields, idx)) {
+                      loopItems.push({ field: fields[idx], companion: fields[idx + 1], rawIndex: idx });
+                      idx += 1;
+                    } else {
+                      loopItems.push({ field: fields[idx], rawIndex: idx });
+                    }
+                  }
+                  const depSiblings = fields.filter((_, idx) => !isLoopShareInfoCompanion(fields, idx));
+
+                  const changeLoopItemKind = (
+                    f: FormField,
+                    companion: FormField | undefined,
+                    rawIndex: number,
+                    nextKind: LoopFieldKind
+                  ) => {
+                    if (nextKind === 'share_info') {
+                      if (companion) return;
+                      const boolField: FormField = {
+                        ...f,
+                        field_type_code: 'boolean',
+                        field_type_id: 'ft-boolean',
+                        choices: undefined,
+                        allowed_file_types: undefined,
+                        custom_file_extensions: undefined,
+                        max_file_size: undefined,
+                        max_files: undefined,
+                        min_value: undefined,
+                        max_value: undefined,
+                        max_choices: undefined,
+                        is_card_title: false,
+                      };
+                      const fileField: FormField = {
+                        ...newField(fields.length + 1, 'file', 'Soporte'),
+                        is_required: true,
+                        dependency_mode: 'AND',
+                        dependencies: [{ field_id: boolField.id, operator_code: 'eq', value: true }],
+                      };
+                      const nextFields = [...fields];
+                      nextFields.splice(rawIndex, 1, boolField, fileField);
+                      setFields(nextFields);
+                      return;
+                    }
+
+                    const t = nextKind as FormField['field_type_code'];
+                    const typeUpdates = (baseField: FormField): FormField => ({
+                      ...baseField,
+                      field_type_code: t,
+                      field_type_id: `ft-${t}`,
+                      choices: isChoiceType(t) ? (baseField.choices?.length ? baseField.choices : [newChoice(1), newChoice(2)]) : undefined,
+                      allowed_file_types: t === 'file' ? (baseField.allowed_file_types ?? []) : undefined,
+                      custom_file_extensions: t === 'file' ? (baseField.custom_file_extensions ?? []) : undefined,
+                      max_file_size: t === 'file' ? (baseField.max_file_size ?? DEFAULT_MAX_FILE_SIZE) : undefined,
+                      max_files: t === 'file' ? (baseField.max_files ?? DEFAULT_MAX_FILES) : undefined,
+                      min_value: t === 'numeric' ? (baseField.min_value ?? 0) : undefined,
+                      max_value: t === 'numeric' ? baseField.max_value : undefined,
+                      max_choices: t === 'multichoice' ? (baseField.max_choices ?? null) : undefined,
+                      is_card_title: t === 'text' ? Boolean(baseField.is_card_title) : false,
+                    });
+
+                    if (companion) {
+                      const compId = companion.id;
+                      setFields(
+                        fields
+                          .filter((x) => x.id !== compId)
+                          .map((x) =>
+                            x.id === f.id
+                              ? typeUpdates(x)
+                              : {
+                                  ...x,
+                                  dependencies: (x.dependencies ?? []).filter((d) => d.field_id !== compId),
+                                }
+                          )
+                      );
+                      return;
+                    }
+
+                    updateField(f.id, typeUpdates(f));
+                  };
+
+                  return loopItems.map((item, fi) => {
+                    const f = item.field;
+                    const isShareInfo = Boolean(item.companion);
+                    const selectValue: LoopFieldKind = isShareInfo ? 'share_info' : f.field_type_code;
+
+                    return (
+                      <div key={f.id} className="p-3 rounded-xl bg-white border border-slate-200 space-y-2">
+                        <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_8.5rem] xl:grid-cols-[minmax(0,1fr)_8.5rem_auto] gap-2 items-end">
+                          <div>
+                            <label className={labelCls}>Campo {fi + 1} *</label>
                             <input
-                              type="checkbox"
-                              checked={Boolean(f.is_card_title)}
-                              onChange={(e) => {
-                                const checked = e.target.checked;
+                              className={inputCls}
+                              value={f.label}
+                              onChange={(e) => updateField(f.id, { label: e.target.value })}
+                              placeholder={
+                                isShareInfo ? 'Ej. ¿Cuenta con acto administrativo?' : 'Ej. Número del acto administrativo'
+                              }
+                            />
+                          </div>
+                          <div>
+                            <label className={labelCls}>Tipo</label>
+                            <select
+                              className={inputCls}
+                              value={selectValue}
+                              onChange={(e) =>
+                                changeLoopItemKind(f, item.companion, item.rawIndex, e.target.value as LoopFieldKind)
+                              }
+                            >
+                              {LOOP_FIELD_KINDS.map((k) => (
+                                <option key={k.value} value={k.value}>
+                                  {k.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 sm:col-span-2 xl:col-span-1 pb-1">
+                            <label className="flex items-center gap-1.5 text-[11px] text-slate-600">
+                              <input
+                                type="checkbox"
+                                checked={f.is_required}
+                                onChange={(e) => updateField(f.id, { is_required: e.target.checked })}
+                              />
+                              Obligatorio
+                            </label>
+                            {!isShareInfo && f.field_type_code === 'text' && (
+                              <label className="flex items-center gap-1.5 text-[11px] text-slate-700 font-medium">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(f.is_card_title)}
+                                  onChange={(e) => {
+                                    const checked = e.target.checked;
+                                    setFields(
+                                      fields.map((it) =>
+                                        it.id === f.id
+                                          ? { ...it, is_card_title: checked }
+                                          : checked
+                                            ? { ...it, is_card_title: false }
+                                            : it
+                                      )
+                                    );
+                                  }}
+                                />
+                                Título de tarjeta
+                              </label>
+                            )}
+                            {(f.dependencies?.length ?? 0) === 0 &&
+                              openFieldDepId !== f.id &&
+                              depSiblings.some(
+                                (other) =>
+                                  other.id !== f.id &&
+                                  isLocalDepCandidate(other) &&
+                                  !wouldCreateLocalFieldCycle(f.id, other.id, depSiblings)
+                              ) && (
+                                <button
+                                  type="button"
+                                  onClick={() => setOpenFieldDepId(f.id)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 text-[11px] font-bold"
+                                  title="Añadir dependencia dentro de este bucle"
+                                >
+                                  <Plus className="w-3 h-3" /> Dependencia
+                                </button>
+                              )}
+                            <button
+                              type="button"
+                              disabled={loopItems.length <= 1}
+                              onClick={() => {
+                                const removedIds = new Set(item.companion ? [f.id, item.companion.id] : [f.id]);
                                 setFields(
-                                  fields.map((item) =>
-                                    item.id === f.id
-                                      ? { ...item, is_card_title: checked }
-                                      : checked
-                                        ? { ...item, is_card_title: false }
-                                        : item
-                                  )
+                                  fields
+                                    .filter((x) => !removedIds.has(x.id))
+                                    .map((x) => ({
+                                      ...x,
+                                      dependencies: (x.dependencies ?? []).filter((d) => !removedIds.has(d.field_id)),
+                                    }))
                                 );
                               }}
+                              className="p-1.5 text-slate-400 hover:text-rose-600 disabled:opacity-30"
+                              title="Quitar campo"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                        <div>
+                          <label className={labelCls}>Texto de ayuda del campo</label>
+                          <input
+                            className={inputCls}
+                            value={f.help_text ?? ''}
+                            onChange={(e) => updateField(f.id, { help_text: e.target.value })}
+                            placeholder="Orientación para diligenciar este campo (opcional)"
+                          />
+                        </div>
+                        {item.companion ? (
+                          <div className="space-y-2 rounded-xl border border-sky-200 bg-sky-50/50 p-3">
+                            <p className="text-[11px] font-bold text-sky-900">
+                              Respuesta Sí / No + soporte obligatorio. Configure los documentos que se aceptan como soporte:
+                            </p>
+                            <FieldTypeExtras
+                              field={item.companion}
+                              onChange={(u) => updateField(item.companion!.id, { ...u, is_required: true })}
                             />
-                            Título de tarjeta
-                          </label>
+                          </div>
+                        ) : (
+                          <FieldTypeExtras field={f} onChange={(u) => updateField(f.id, u)} />
                         )}
-                        <button
-                          type="button"
-                          disabled={fields.length <= 1}
-                          onClick={() => setFields(fields.filter((x) => x.id !== f.id))}
-                          className="p-1.5 text-slate-400 hover:text-rose-600 disabled:opacity-30"
-                          title="Quitar campo"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        <LoopFieldDependencies
+                          field={f}
+                          siblingFields={depSiblings}
+                          onChange={(u) => updateField(f.id, u)}
+                          pickerOpen={openFieldDepId === f.id}
+                          onOpenNewPicker={() => setOpenFieldDepId(f.id)}
+                          onClosePicker={() => setOpenFieldDepId((cur) => (cur === f.id ? null : cur))}
+                        />
                       </div>
-                    </div>
-                    <div>
-                      <label className={labelCls}>Texto de ayuda del campo</label>
-                      <input
-                        className={inputCls}
-                        value={f.help_text ?? ''}
-                        onChange={(e) => updateField(f.id, { help_text: e.target.value })}
-                        placeholder="Orientación para diligenciar este campo (opcional)"
-                      />
-                    </div>
-                    <FieldTypeExtras field={f} onChange={(u) => updateField(f.id, u)} />
-                  </div>
-                ))}
+                    );
+                  });
+                })()}
                 <button
                   type="button"
                   onClick={() => setFields([...fields, newField(fields.length + 1, 'text')])}
@@ -1466,9 +1917,22 @@ const QuestionEditor: React.FC<{
 /* Modal principal                                                     */
 /* ------------------------------------------------------------------ */
 
-export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({ isOpen, onClose, onSave, initialForm }) => {
-  const [draft, setDraft] = useState(emptyDraft);
-  const [sel, setSel] = useState<Selection>({ c: 0, v: 0, i: 0 });
+export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({
+  isOpen,
+  onClose,
+  onSave,
+  onSaved,
+  initialForm,
+  asPage = false,
+  editorKey,
+}) => {
+  const [draft, setDraft] = useState<EditorDraftPayload>(emptyDraft);
+  const [sel, setSel] = useState<Selection>(ALL_SELECTION);
+  const [viewMode, setViewMode] = useState<'edit' | 'check' | 'preview'>('edit');
+  const [treeCollapsed, setTreeCollapsed] = useState(false);
+  const [metaCollapsed, setMetaCollapsed] = useState(false);
+  const [previewKey, setPreviewKey] = useState(0);
+  const [saveBanner, setSaveBanner] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [savePhase, setSavePhase] = useState<'saving' | 'reloading'>('saving');
   // Evita dobles guardados (doble clic o seguir editando mientras el PUT se refleja).
@@ -1478,6 +1942,60 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({ isOpen, onCl
   const [fileTypes, setFileTypes] = useState<FileTypeInfo[]>([]);
   // Formulario tal como quedó guardado por última vez (permite seguir editando tras guardar).
   const [base, setBase] = useState<IIPForm | null>(null);
+  const [initialized, setInitialized] = useState(false);
+
+  const latestDraftRef = useRef(draft);
+  latestDraftRef.current = draft;
+  const latestBaseRef = useRef(base);
+  latestBaseRef.current = base;
+  const latestSavingRef = useRef(isSaving);
+  latestSavingRef.current = isSaving;
+
+  const resolvedKey = editorKey || initialForm?.id || 'new';
+  const sync = useFormEditorSync({
+    editorKey: resolvedKey,
+    ready: isOpen && initialized,
+    getDraft: () => latestDraftRef.current,
+    getBase: () => latestBaseRef.current,
+    getIsSaving: () => latestSavingRef.current,
+    onRemoteDraft: (remote) => {
+      latestDraftRef.current = remote;
+      setDraft(remote);
+      setSaveBanner(null);
+    },
+    onRemoteBase: (remoteBase) => {
+      latestBaseRef.current = remoteBase;
+      setBase(remoteBase);
+    },
+    onRemoteSaving: () => undefined,
+    onRemoteSaved: (savedForm) => {
+      latestBaseRef.current = savedForm;
+      setBase(savedForm);
+      const next: EditorDraftPayload = {
+        label: savedForm.label,
+        code: savedForm.code,
+        description: savedForm.description ?? '',
+        year: savedForm.year,
+        version: savedForm.version,
+        isActive: savedForm.is_active,
+        sections: structuredClone(savedForm.sections),
+      };
+      latestDraftRef.current = next;
+      setDraft(next);
+      setSaveBanner('Cambios guardados y sincronizados desde otra pestaña.');
+      onSaved?.(savedForm);
+    },
+  });
+
+  const updateDraft = (updater: (prev: EditorDraftPayload) => EditorDraftPayload) => {
+    setSaveBanner(null);
+    setDraft((prev) => {
+      const next = updater(prev);
+      latestDraftRef.current = next;
+      sync.broadcastDraft(next);
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (!isOpen) return;
@@ -1485,10 +2003,14 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({ isOpen, onCl
   }, [isOpen]);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setInitialized(false);
+      return;
+    }
     setBase(initialForm ?? null);
+    latestBaseRef.current = initialForm ?? null;
     if (initialForm) {
-      setDraft({
+      const next: EditorDraftPayload = {
         label: initialForm.label,
         code: initialForm.code,
         description: initialForm.description ?? '',
@@ -1496,37 +2018,88 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({ isOpen, onCl
         version: initialForm.version,
         isActive: initialForm.is_active,
         sections: structuredClone(initialForm.sections),
-      });
+      };
+      latestDraftRef.current = next;
+      setDraft(next);
     } else {
-      setDraft(emptyDraft());
+      const next = emptyDraft();
+      latestDraftRef.current = next;
+      setDraft(next);
     }
-    setSel({ c: 0, v: 0, i: 0 });
+    setSel(ALL_SELECTION);
     setErrorMsg(null);
+    setSaveBanner(null);
+    setInitialized(true);
   }, [isOpen, initialForm]);
 
   const sections = draft.sections;
-  const safeC = Math.min(sel.c, Math.max(0, sections.length - 1));
-  const component = sections[safeC];
-  const variables = component ? getVariables(component) : [];
-  const safeV = sel.v === null ? null : Math.min(sel.v, Math.max(0, variables.length - 1));
-  const variable = safeV !== null ? variables[safeV] : undefined;
-  const indicators = variable ? getIndicators(variable) : [];
-  const safeI = safeV === null || sel.i === null ? null : Math.min(sel.i, Math.max(0, indicators.length - 1));
-  const indicator = safeI !== null ? indicators[safeI] : undefined;
-  const questions = indicator?.questions ?? [];
-  const numbering = useMemo(() => numberQuestions(questions), [questions]);
+  const safeC = sel.c === null || sections.length === 0 ? null : Math.min(sel.c, sections.length - 1);
+  const selectedComponent = safeC !== null ? sections[safeC] : undefined;
+  const selectedVars = selectedComponent ? getVariables(selectedComponent) : [];
+  const safeV =
+    safeC === null || sel.v === null || selectedVars.length === 0
+      ? null
+      : Math.min(sel.v, selectedVars.length - 1);
+  const selectedVariable = safeV !== null ? selectedVars[safeV] : undefined;
+  const selectedInds = selectedVariable ? getIndicators(selectedVariable) : [];
+  const safeI =
+    safeC === null || safeV === null || sel.i === null || selectedInds.length === 0
+      ? null
+      : Math.min(sel.i, selectedInds.length - 1);
+  const selectedIndicator = safeI !== null ? selectedInds[safeI] : undefined;
+  const safeQId =
+    safeC === null || safeV === null || safeI === null || !sel.qId
+      ? null
+      : (selectedIndicator?.questions ?? []).some((q) => q.id === sel.qId)
+        ? sel.qId
+        : null;
+
+  const selectOrClear = (next: Selection) =>
+    setSel((prev) => (isSameSelection(prev, next) ? ALL_SELECTION : next));
 
   const draftForm = useMemo(
-    () => ({ sections: draft.sections } as IIPForm),
-    [draft.sections]
+    () =>
+      ({
+        id: base?.id || `preview-form-${resolvedKey}`,
+        code: draft.code.trim().toUpperCase() || 'BORRADOR',
+        label: draft.label.trim() || 'Formulario en edición',
+        description: draft.description.trim() || null,
+        year: Number(draft.year) || new Date().getFullYear(),
+        version: draft.version.trim() || '1.0',
+        is_active: draft.isActive,
+        sections: draft.sections,
+        is_synced_to_backend: base?.is_synced_to_backend ?? false,
+        updated_at: base?.updated_at ?? null,
+      }) as IIPForm,
+    [base, draft, resolvedKey]
   );
+  const compiledPreviewForm = useMemo(() => normalizeCodes(draftForm), [draftForm]);
+  const checkItems = useMemo(() => analyzeFormConfig(draftForm), [draftForm]);
+  const errorChecks = useMemo(() => checkItems.filter((x) => x.severity === 'error'), [checkItems]);
+  const warningChecks = useMemo(() => checkItems.filter((x) => x.severity === 'warning'), [checkItems]);
   const total = useMemo(() => formWeight(draftForm), [draftForm]);
   const complete = weightIsComplete(total);
+
+  const previewAssignment = useMemo<EntityAssignment>(
+    () => ({
+      id: `preview-asg-${draftForm.id}`,
+      form_id: draftForm.id,
+      form_code: draftForm.code,
+      form_label: draftForm.label,
+      form_description: draftForm.description ?? undefined,
+      assigned_at: new Date().toISOString(),
+      status: 'in_progress',
+      completion_percentage: 0,
+      selected_component_ids: null,
+      actor_label: 'Entidad de prueba (Vista previa)',
+    }),
+    [draftForm.id, draftForm.code, draftForm.label, draftForm.description]
+  );
 
   if (!isOpen) return null;
 
   const mutate = (fn: (secs: FormSection[]) => void) =>
-    setDraft((d) => {
+    updateDraft((d) => {
       const copy = structuredClone(d.sections);
       fn(copy);
       // Una pregunta eliminada deja sin efecto los vínculos que apuntaban a ella.
@@ -1557,18 +2130,22 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({ isOpen, onCl
 
   // --- Componentes ---
   const moveComponent = (c: number, dir: 'up' | 'down') => {
+    const nextIdx = dir === 'up' ? c - 1 : c + 1;
+    if (nextIdx < 0 || nextIdx >= sections.length) return;
     mutate((s) => void move(s, c, dir));
-    setSel({ c: dir === 'up' ? c - 1 : c + 1, v: null, i: null });
+    if (sel.c === c) setSel({ ...sel, c: nextIdx });
+    else if (sel.c === nextIdx) setSel({ ...sel, c });
   };
   const addComponent = () => {
     mutate((s) => s.push(newComponent(s.length + 1)));
-    setSel({ c: sections.length, v: null, i: null });
+    if (sel.c !== null) setSel({ c: sections.length, v: null, i: null, qId: null });
   };
   const removeComponent = (c: number) => {
     if (sections.length <= 1) return alert('El formulario necesita al menos un componente.');
     if (!confirm('¿Eliminar el componente con todas sus variables, indicadores y preguntas?')) return;
     mutate((s) => s.splice(c, 1));
-    setSel({ c: Math.max(0, c - 1), v: null, i: null });
+    if (sel.c === c) setSel(ALL_SELECTION);
+    else if (sel.c !== null && sel.c > c) setSel({ ...sel, c: sel.c - 1 });
   };
 
   // --- Variables ---
@@ -1577,13 +2154,14 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({ isOpen, onCl
     mutate((s) => {
       s[c].children = [...getVariables(s[c]), newVariable(s[c].code, n)];
     });
-    setSel({ c, v: n - 1, i: 0 });
+    if (sel.c !== null) setSel({ c, v: n - 1, i: null, qId: null });
   };
   const removeVariable = (c: number, v: number) => {
     if (getVariables(sections[c]).length <= 1) return alert('El componente necesita al menos una variable.');
     if (!confirm('¿Eliminar la variable con todos sus indicadores y preguntas?')) return;
     mutate((s) => s[c].children!.splice(v, 1));
-    setSel({ c, v: Math.max(0, v - 1), i: null });
+    if (sel.c === c && sel.v === v) setSel({ c, v: null, i: null, qId: null });
+    else if (sel.c === c && sel.v !== null && sel.v > v) setSel({ ...sel, v: sel.v - 1 });
   };
 
   // --- Indicadores ---
@@ -1594,38 +2172,77 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({ isOpen, onCl
       const tv = s[c].children![v];
       tv.children = [...getIndicators(tv), newIndicator(tv.code, n)];
     });
-    setSel({ c, v, i: n - 1 });
+    if (sel.c !== null) setSel({ c, v, i: n - 1, qId: null });
   };
   const removeIndicator = (c: number, v: number, i: number) => {
     if (getIndicators(getVariables(sections[c])[v]).length <= 1)
       return alert('La variable necesita al menos un indicador.');
     if (!confirm('¿Eliminar el indicador con todas sus preguntas?')) return;
     mutate((s) => s[c].children![v].children!.splice(i, 1));
-    setSel({ c, v, i: Math.max(0, i - 1) });
+    if (sel.c === c && sel.v === v && sel.i === i) setSel({ c, v, i: null, qId: null });
+    else if (sel.c === c && sel.v === v && sel.i !== null && sel.i > i) setSel({ ...sel, i: sel.i - 1 });
   };
 
-  const patchComponent = (updates: Partial<FormSection>) => mutate((s) => Object.assign(s[safeC], updates));
-  const patchVariable = (updates: Partial<FormSection>) =>
-    safeV !== null && mutate((s) => Object.assign(s[safeC].children![safeV], updates));
-  const patchIndicator = (updates: Partial<FormSection>) =>
-    safeV !== null && safeI !== null && mutate((s) => Object.assign(s[safeC].children![safeV].children![safeI], updates));
-  const patchQuestions = (fn: (qs: FormQuestion[]) => void) =>
-    safeV !== null &&
-    safeI !== null &&
-    mutate((s) => fn((s[safeC].children![safeV].children![safeI].questions ??= [])));
+  const patchComponentAt = (ci: number, updates: Partial<FormSection>) =>
+    mutate((s) => {
+      if (s[ci]) Object.assign(s[ci], updates);
+    });
+  const patchVariableAt = (ci: number, vi: number, updates: Partial<FormSection>) =>
+    mutate((s) => {
+      const target = s[ci]?.children?.[vi];
+      if (target) Object.assign(target, updates);
+    });
+  const patchIndicatorAt = (ci: number, vi: number, ii: number, updates: Partial<FormSection>) =>
+    mutate((s) => {
+      const target = s[ci]?.children?.[vi]?.children?.[ii];
+      if (target) Object.assign(target, updates);
+    });
+  const patchQuestionsAt = (ci: number, vi: number, ii: number, fn: (qs: FormQuestion[]) => void) =>
+    mutate((s) => {
+      const indTarget = s[ci]?.children?.[vi]?.children?.[ii];
+      if (indTarget) fn((indTarget.questions ??= []));
+    });
 
-  const addQuestion = (kind: QuestionKind) => {
-    const q = newQuestion(kind, questions.length + 1);
-    patchQuestions((qs) => qs.push(q));
+  const addQuestionAt = (ci: number, vi: number, ii: number, kind: QuestionKind) => {
+    const existingLen = sections[ci]?.children?.[vi]?.children?.[ii]?.questions?.length ?? 0;
+    const q = newQuestion(kind, existingLen + 1);
+    patchQuestionsAt(ci, vi, ii, (qs) => qs.push(q));
+    if (safeQId !== null) setSel({ c: ci, v: vi, i: ii, qId: null });
+    scrollToQuestion(q.id);
   };
 
   const applyWeights = (fn: (f: IIPForm) => IIPForm) =>
-    setDraft((d) => ({ ...d, sections: fn({ sections: d.sections } as IIPForm).sections }));
+    updateDraft((d) => ({ ...d, sections: fn({ sections: d.sections } as IIPForm).sections }));
+
+  const scrollToQuestion = (qId: string) => {
+    setHighlightId(qId);
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() =>
+        document.getElementById(`q-${qId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      )
+    );
+  };
+
+  const jumpToCheckItem = (item: FormCheckItem) => {
+    setViewMode('edit');
+    setSel({ c: item.c, v: item.v, i: item.i, qId: null });
+    if (item.questionId) {
+      scrollToQuestion(item.questionId);
+    } else {
+      setHighlightId(null);
+    }
+  };
 
   const handleSave = async () => {
-    if (savingRef.current) return;
-    if (!draft.label.trim()) return setErrorMsg('El nombre del formulario es obligatorio.');
-    if (!draft.code.trim()) return setErrorMsg('El código del formulario es obligatorio.');
+    if (savingRef.current || sync.remoteSaving) return;
+    if (!draft.label.trim()) {
+      setViewMode('edit');
+      return setErrorMsg('El nombre del formulario es obligatorio.');
+    }
+    if (!draft.code.trim()) {
+      setViewMode('edit');
+      return setErrorMsg('El código del formulario es obligatorio.');
+    }
 
     const compiled = normalizeCodes({
       id: base?.id || `form-iip-${Date.now()}`,
@@ -1643,13 +2260,16 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({ isOpen, onCl
     const issue = findFormIssue(compiled);
     if (issue) {
       // Llevar al admin al lugar exacto del problema; un texto pequeño abajo pasa desapercibido.
-      setSel({ c: issue.c, v: issue.v, i: issue.i });
+      setViewMode('edit');
+      setSel({ c: issue.c, v: issue.v, i: issue.i, qId: null });
       setHighlightId(issue.questionId ?? null);
       setErrorMsg(issue.message);
       requestAnimationFrame(() =>
-        document.getElementById(`q-${issue.questionId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        requestAnimationFrame(() =>
+          document.getElementById(`q-${issue.questionId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        )
       );
-      alert(`No se pudo guardar:\n${issue.message}`);
+      if (!asPage) alert(`No se pudo guardar:\n${issue.message}`);
       return;
     }
     setHighlightId(null);
@@ -1657,12 +2277,38 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({ isOpen, onCl
     savingRef.current = true;
     setSavePhase('saving');
     setIsSaving(true);
+    sync.broadcastSaving(true);
     setErrorMsg(null);
+    setSaveBanner(null);
     try {
-      await onSave(compiled);
-      // El editor queda bloqueado (loader) hasta recargar la pantalla con lo ya guardado.
+      const saved = await onSave(compiled);
+      setBase(saved);
+      latestBaseRef.current = saved;
+      const syncedDraft: EditorDraftPayload = {
+        label: saved.label,
+        code: saved.code,
+        description: saved.description ?? '',
+        year: saved.year,
+        version: saved.version,
+        isActive: saved.is_active,
+        sections: structuredClone(saved.sections),
+      };
+      latestDraftRef.current = syncedDraft;
+      setDraft(syncedDraft);
+      sync.broadcastSaved(saved);
+      onSaved?.(saved);
+
+      if (asPage) {
+        savingRef.current = false;
+        setIsSaving(false);
+        sync.broadcastSaving(false);
+        setSaveBanner('Formulario guardado y sincronizado con el servidor.');
+        return;
+      }
+
+      // En modo modal legacy se mantiene recarga completa.
       setSavePhase('reloading');
-      await new Promise((r) => setTimeout(r, 60)); // dejar pintar el loader antes de la alerta
+      await new Promise((r) => setTimeout(r, 60));
       alert('Formulario guardado correctamente.');
       window.location.reload();
     } catch (err: any) {
@@ -1670,7 +2316,8 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({ isOpen, onCl
       setErrorMsg(message);
       savingRef.current = false;
       setIsSaving(false);
-      alert(`No se pudo guardar:\n${message}`);
+      sync.broadcastSaving(false);
+      if (!asPage) alert(`No se pudo guardar:\n${message}`);
     }
   };
 
@@ -1685,12 +2332,19 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({ isOpen, onCl
     </span>
   );
 
+  const outerCls = asPage
+    ? 'relative min-h-screen bg-slate-100 flex flex-col'
+    : 'fixed inset-0 z-50 overflow-y-auto bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6';
+  const cardCls = asPage
+    ? 'relative bg-white w-full flex-1 flex flex-col min-h-screen'
+    : 'relative bg-white w-full max-w-6xl rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92vh]';
+
   return (
     <FileTypesCtx.Provider value={fileTypes}>
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6">
-      <div className="relative bg-white w-full max-w-6xl rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92vh]">
+    <div className={outerCls}>
+      <div className={cardCls}>
         {isSaving && (
-          <div className="absolute inset-0 z-20 bg-white/85 backdrop-blur-[2px] flex flex-col items-center justify-center gap-3 cursor-wait">
+          <div className="fixed inset-0 z-40 bg-white/85 backdrop-blur-[2px] flex flex-col items-center justify-center gap-3 cursor-wait">
             <Loader2 className="w-10 h-10 text-amber-500 animate-spin" />
             <p className="text-sm font-bold text-slate-800">
               {savePhase === 'saving' ? 'Guardando el formulario…' : 'Guardado. Actualizando la pantalla…'}
@@ -1699,56 +2353,271 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({ isOpen, onCl
           </div>
         )}
         {/* Header */}
-        <div className="bg-slate-900 text-white px-6 py-4 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-amber-500 text-slate-950 flex items-center justify-center">
-              <FileText className="w-5 h-5" />
+        <div className="sticky top-0 z-30 bg-slate-900 text-white px-3 sm:px-5 py-2.5 flex flex-wrap lg:flex-nowrap items-center justify-between gap-2 shadow-sm">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+            {asPage && (
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={onClose}
+                title="Volver a Formularios"
+                aria-label="Volver a Formularios"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 px-2.5 sm:px-3 py-2 text-xs font-bold text-slate-200 disabled:opacity-50 shrink-0"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span className="hidden xl:inline">Formularios</span>
+              </button>
+            )}
+            <div className="w-8 h-8 xl:w-9 xl:h-9 rounded-xl bg-amber-500 text-slate-950 flex items-center justify-center shrink-0">
+              <FileText className="w-4 h-4" />
             </div>
-            <div>
-              <h2 className="font-bold text-base leading-tight">
-                {base ? 'Editar formulario' : 'Nuevo formulario'}
-              </h2>
-              <p className="text-[11px] text-slate-400">Componentes → Variables → Indicadores → Preguntas (con peso)</p>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-bold text-sm sm:text-base leading-tight truncate">
+                  {draft.label.trim() || (base ? 'Editar formulario' : 'Nuevo formulario')}
+                </h2>
+                <span className="px-2 py-0.5 rounded bg-slate-800 text-amber-300 font-mono text-[10px] font-bold">
+                  {draft.code.trim().toUpperCase() || 'BORRADOR'}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-400 hidden xl:block">
+                Componentes → Variables → Indicadores → Preguntas (peso total: {formatWeight(total)}/{TARGET_WEIGHT})
+              </p>
             </div>
           </div>
-          <button disabled={isSaving} onClick={onClose} className="p-2 text-slate-400 hover:text-white hover:bg-slate-800 rounded-xl">
-            <X className="w-5 h-5" />
-          </button>
+
+          <div className="flex flex-wrap items-center gap-2 ml-auto shrink-0">
+            <div role="tablist" aria-label="Modo del editor" className="inline-flex rounded-xl bg-slate-800 p-1 gap-1">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === 'edit'}
+                onClick={() => setViewMode('edit')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 xl:px-3 py-1.5 text-xs font-bold transition-colors ${
+                  viewMode === 'edit' ? 'bg-amber-500 text-slate-950' : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Pencil className="w-3.5 h-3.5" /> Edición
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === 'check'}
+                onClick={() => setViewMode('check')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 xl:px-3 py-1.5 text-xs font-bold transition-colors ${
+                  viewMode === 'check' ? 'bg-amber-500 text-slate-950' : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5" /> Chequeo
+                {checkItems.length > 0 && (
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-mono ${
+                      errorChecks.length > 0
+                        ? 'bg-rose-600 text-white'
+                        : 'bg-amber-200 text-amber-950'
+                    }`}
+                  >
+                    {checkItems.length}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === 'preview'}
+                onClick={() => setViewMode('preview')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 xl:px-3 py-1.5 text-xs font-bold transition-colors ${
+                  viewMode === 'preview' ? 'bg-amber-500 text-slate-950' : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Eye className="w-3.5 h-3.5" /> Vista previa
+              </button>
+            </div>
+
+            {viewMode === 'preview' && (
+              <button
+                type="button"
+                onClick={() => setPreviewKey((k) => k + 1)}
+                title="Reiniciar prueba"
+                className="inline-flex items-center gap-1 rounded-xl bg-slate-800 hover:bg-slate-700 px-3 py-2 text-xs font-bold text-amber-300"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline">Reiniciar prueba</span>
+              </button>
+            )}
+
+            {asPage ? (
+              <button
+                type="button"
+                onClick={handleSave}
+                disabled={isSaving || sync.remoteSaving}
+                className="px-3.5 xl:px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold rounded-xl inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <Check className="w-4 h-4" />
+                {sync.remoteSaving ? (
+                  'Guardando en otra pestaña…'
+                ) : isSaving ? (
+                  'Guardando…'
+                ) : (
+                  <>
+                    <span className="hidden xl:inline">Guardar formulario</span>
+                    <span className="xl:hidden">Guardar</span>
+                  </>
+                )}
+              </button>
+            ) : (
+              <button disabled={isSaving} onClick={onClose} className="p-2 text-slate-400 hover:text-white hover:bg-slate-800 rounded-xl">
+                <X className="w-5 h-5" />
+              </button>
+            )}
+          </div>
         </div>
 
+        {saveBanner && (
+          <div className="px-6 py-2.5 bg-emerald-50 border-b border-emerald-200 text-xs font-semibold text-emerald-900 flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>{saveBanner}</span>
+          </div>
+        )}
+
+        {viewMode === 'preview' ? (
+          <div className="flex-1 bg-iip-bg">
+            <FormSubmissionProvider key={`prev-${previewKey}-${draftForm.id}`} previewForm={compiledPreviewForm}>
+              <GuidedDiagnostic
+                assignment={previewAssignment}
+                previewForm={compiledPreviewForm}
+                onExit={() => setViewMode('edit')}
+                onResetPreview={() => setPreviewKey((k) => k + 1)}
+                onSelectionSaved={() => undefined}
+                onProgressChanged={() => undefined}
+              />
+            </FormSubmissionProvider>
+          </div>
+        ) : viewMode === 'check' ? (
+          <div className="flex-1 p-5 sm:p-8 max-w-4xl mx-auto w-full space-y-6">
+            <div className="rounded-2xl border border-slate-200 bg-white p-6 space-y-2 shadow-xs">
+              <h3 className="text-lg font-extrabold text-slate-900">Chequeo ampliado de configuración</h3>
+              <p className="text-xs text-slate-500">
+                Revisa errores bloqueantes antes de guardar y advertencias sobre condiciones imposibles, bucles obligatorios sin subcampos obligatorios o selecciones incompletas. Haz clic en cualquier elemento para ir directo a editarlo.
+              </p>
+              <div className="flex flex-wrap gap-2 pt-2 text-xs font-bold">
+                <span className={`px-3 py-1 rounded-full border ${errorChecks.length ? 'bg-rose-50 text-rose-800 border-rose-200' : 'bg-emerald-50 text-emerald-800 border-emerald-200'}`}>
+                  {errorChecks.length} error(es) bloqueante(s)
+                </span>
+                <span className={`px-3 py-1 rounded-full border ${warningChecks.length ? 'bg-amber-50 text-amber-800 border-amber-200' : 'bg-slate-100 text-slate-600 border-slate-200'}`}>
+                  {warningChecks.length} advertencia(s)
+                </span>
+              </div>
+            </div>
+
+            {checkItems.length === 0 ? (
+              <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-6 flex items-center gap-3 text-sm font-bold text-emerald-900">
+                <CheckCircle2 className="w-6 h-6 text-emerald-600 shrink-0" />
+                Sin problemas detectados. La estructura, reglas, dependencias y pesos están listos.
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {errorChecks.length > 0 && (
+                  <div className="space-y-2">
+                    <h4 className="text-xs font-extrabold uppercase tracking-wider text-rose-700">Errores (impiden guardar)</h4>
+                    <ul className="space-y-2">
+                      {errorChecks.map((item) => (
+                        <li key={item.id}>
+                          <button
+                            type="button"
+                            onClick={() => jumpToCheckItem(item)}
+                            className="w-full text-left flex items-start gap-3 p-3.5 rounded-xl border border-rose-200 bg-rose-50/70 hover:bg-rose-100/70 transition-colors"
+                          >
+                            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                            <span className="flex-1 text-xs font-semibold text-rose-900">{item.message}</span>
+                            <span className="text-[11px] font-bold text-rose-700 shrink-0">Ir a editar →</span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {warningChecks.length > 0 && (
+                  <div className="space-y-2">
+                    <h4 className="text-xs font-extrabold uppercase tracking-wider text-amber-700">Advertencias de configuración</h4>
+                    <ul className="space-y-2">
+                      {warningChecks.map((item) => (
+                        <li key={item.id}>
+                          <button
+                            type="button"
+                            onClick={() => jumpToCheckItem(item)}
+                            className="w-full text-left flex items-start gap-3 p-3.5 rounded-xl border border-amber-200 bg-amber-50/70 hover:bg-amber-100/70 transition-colors"
+                          >
+                            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                            <span className="flex-1 text-xs font-semibold text-amber-950">{item.message}</span>
+                            <span className="text-[11px] font-bold text-amber-800 shrink-0">Revisar →</span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        ) : (
+        <>
         {/* Datos generales */}
-        <div className="px-6 py-4 border-b border-slate-200 bg-slate-50 grid grid-cols-1 md:grid-cols-6 gap-3">
-          <div className="md:col-span-3">
-            <label className={labelCls}>Nombre del formulario *</label>
-            <input className={inputCls} value={draft.label} maxLength={255} onChange={(e) => setDraft({ ...draft, label: e.target.value })} />
+        <div className="px-4 xl:px-6 py-2.5 border-b border-slate-200 bg-slate-50 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="font-bold text-slate-700">Datos generales</span>
+              {metaCollapsed && (
+                <span className="text-[11px] font-mono text-slate-500 truncate">
+                  {draft.code.trim().toUpperCase() || 'BORRADOR'} · {draft.year} · v{draft.version || '1.0'}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setMetaCollapsed((prev) => !prev)}
+              data-testid="toggle-meta-panel"
+              className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-[11px] font-semibold text-slate-700 hover:border-slate-500"
+            >
+              {metaCollapsed ? 'Mostrar' : 'Ocultar'}
+            </button>
           </div>
-          <div>
-            <label className={labelCls}>Código *</label>
-            <input
-              className={`${inputCls} font-mono`}
-              value={draft.code}
-              maxLength={50}
-              disabled={!!base?.is_synced_to_backend}
-              onChange={(e) => setDraft({ ...draft, code: e.target.value.toUpperCase() })}
-            />
-          </div>
-          <div>
-            <label className={labelCls}>Año</label>
-            <input type="number" className={inputCls} value={draft.year} onChange={(e) => setDraft({ ...draft, year: Number(e.target.value) })} />
-          </div>
-          <div>
-            <label className={labelCls}>Versión</label>
-            <input className={inputCls} value={draft.version} onChange={(e) => setDraft({ ...draft, version: e.target.value })} />
-          </div>
-          <div className="md:col-span-6">
-            <label className={labelCls}>Descripción</label>
-            <input className={inputCls} value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} />
-          </div>
+          {!metaCollapsed && (
+            <div className="grid grid-cols-2 lg:grid-cols-12 gap-2.5">
+              <div className="col-span-2 lg:col-span-5">
+                <label className={labelCls}>Nombre del formulario *</label>
+                <input className={inputCls} value={draft.label} maxLength={255} onChange={(e) => updateDraft((d) => ({ ...d, label: e.target.value }))} />
+              </div>
+              <div className="col-span-2 sm:col-span-1 lg:col-span-3">
+                <label className={labelCls}>Código *</label>
+                <input
+                  className={`${inputCls} font-mono`}
+                  value={draft.code}
+                  maxLength={50}
+                  disabled={!!base?.is_synced_to_backend}
+                  onChange={(e) => updateDraft((d) => ({ ...d, code: e.target.value.toUpperCase() }))}
+                />
+              </div>
+              <div className="col-span-1 lg:col-span-2">
+                <label className={labelCls}>Año</label>
+                <input type="number" className={inputCls} value={draft.year} onChange={(e) => updateDraft((d) => ({ ...d, year: Number(e.target.value) }))} />
+              </div>
+              <div className="col-span-1 lg:col-span-2">
+                <label className={labelCls}>Versión</label>
+                <input className={inputCls} value={draft.version} onChange={(e) => updateDraft((d) => ({ ...d, version: e.target.value }))} />
+              </div>
+              <div className="col-span-2 lg:col-span-12">
+                <label className={labelCls}>Descripción</label>
+                <input className={inputCls} value={draft.description} onChange={(e) => updateDraft((d) => ({ ...d, description: e.target.value }))} />
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Pesos del formulario */}
         <div
-          className={`px-6 py-2.5 border-b flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4 text-xs ${
+          className={`px-4 xl:px-6 py-2 border-b flex flex-wrap sm:flex-row sm:items-center gap-2 sm:gap-4 text-xs ${
             complete ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-amber-50 border-amber-200 text-amber-900'
           }`}
         >
@@ -1779,112 +2648,307 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({ isOpen, onCl
         </div>
 
         {/* Árbol + editor */}
-        <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[19rem_1fr]">
+        <div
+          className={`flex-1 min-h-0 grid grid-cols-1 transition-[grid-template-columns] duration-150 ${
+            treeCollapsed
+              ? 'md:grid-cols-[4.25rem_minmax(0,1fr)]'
+              : 'md:grid-cols-[15.5rem_minmax(0,1fr)] xl:grid-cols-[18.5rem_minmax(0,1fr)]'
+          }`}
+        >
           {/* Árbol */}
-          <div className="border-b md:border-b-0 md:border-r border-slate-200 bg-slate-50/60 overflow-y-auto p-3 space-y-2 max-h-64 md:max-h-none">
-            {sections.map((c, ci) => {
-              const vars = getVariables(c);
-              const cSelected = safeC === ci && safeV === null;
-              return (
-                <div key={c.id} className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-                  <div className={`flex items-center gap-1 pr-1 ${cSelected ? 'bg-slate-900 text-white' : ''}`}>
-                    <button
-                      type="button"
-                      onClick={() => setSel({ c: ci, v: null, i: null })}
-                      className="flex-1 min-w-0 flex items-center gap-2 px-3 py-2 text-left"
-                    >
-                      <FormIcon name={c.icon_name} className={`w-4 h-4 shrink-0 ${cSelected ? 'text-amber-400' : 'text-amber-600'}`} />
-                      <span className="text-xs font-bold truncate">
-                        C{ci + 1}. {c.label || 'Componente sin nombre'}
-                      </span>
-                      {weightBadge(sectionWeight(c), cSelected)}
-                    </button>
-                    <button type="button" onClick={() => moveComponent(ci, 'up')} disabled={ci === 0} className="p-1 opacity-60 hover:opacity-100 disabled:opacity-20">
-                      <ChevronUp className="w-3.5 h-3.5" />
-                    </button>
-                    <button type="button" onClick={() => moveComponent(ci, 'down')} disabled={ci === sections.length - 1} className="p-1 opacity-60 hover:opacity-100 disabled:opacity-20">
-                      <ChevronDown className="w-3.5 h-3.5" />
-                    </button>
-                    <button type="button" onClick={() => removeComponent(ci)} className="p-1 opacity-60 hover:text-rose-500 hover:opacity-100">
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+          <div
+            data-testid="tree-sidebar"
+            className={`border-b md:border-b-0 md:border-r border-slate-200 bg-slate-50/60 overflow-y-auto max-h-64 md:max-h-none ${
+              treeCollapsed ? 'p-1.5 space-y-1.5' : 'p-2.5 sm:p-3 space-y-2'
+            } ${asPage ? 'md:sticky md:top-[56px] md:max-h-[calc(100vh-3.5rem)]' : ''}`}
+          >
+            <div className={`flex items-center ${treeCollapsed ? 'justify-center' : 'justify-between px-1'}`}>
+              {!treeCollapsed && (
+                <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">Estructura</span>
+              )}
+              <button
+                type="button"
+                onClick={() => setTreeCollapsed((prev) => !prev)}
+                title={treeCollapsed ? 'Expandir barra lateral' : 'Comprimir barra lateral'}
+                aria-label={treeCollapsed ? 'Expandir barra lateral' : 'Comprimir barra lateral'}
+                data-testid="toggle-tree-sidebar"
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 transition-colors"
+              >
+                {treeCollapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+              </button>
+            </div>
 
-                  <div className="border-t border-slate-100 py-1">
-                    {vars.map((v, vi) => {
-                      const inds = getIndicators(v);
-                      const vSelected = safeC === ci && safeV === vi && safeI === null;
-                      return (
-                        <div key={v.id}>
-                          <div className={`flex items-center pr-1 ${vSelected ? 'bg-amber-100' : ''}`}>
+            {treeCollapsed ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setSel(ALL_SELECTION)}
+                  data-testid="select-all-form"
+                  title="Ver todo el formulario (anular selección)"
+                  className={`w-full py-1.5 px-1 rounded-lg border flex flex-col items-center gap-0.5 text-center transition-colors ${
+                    safeC === null
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-200 hover:border-amber-400'
+                  }`}
+                >
+                  <LayoutList className={`w-4 h-4 shrink-0 ${safeC === null ? 'text-amber-400' : 'text-slate-600'}`} />
+                  <span className="text-[10px] font-bold leading-none">Todo</span>
+                </button>
+                {sections.map((c, ci) => {
+                  const vars = getVariables(c);
+                  const cSelected = safeC === ci && safeV === null;
+                  return (
+                    <div key={c.id} className="rounded-lg border border-slate-200 bg-white overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => selectOrClear({ c: ci, v: null, i: null, qId: null })}
+                        title={`C${ci + 1}. ${c.label || 'Componente sin nombre'} (${formatWeight(sectionWeight(c))})`}
+                        className={`w-full py-1.5 px-1 flex flex-col items-center gap-0.5 text-center transition-colors ${
+                          cSelected ? 'bg-slate-900 text-white' : 'hover:bg-slate-50 text-slate-800'
+                        }`}
+                      >
+                        <FormIcon
+                          name={c.icon_name}
+                          className={`w-4 h-4 shrink-0 ${cSelected ? 'text-amber-400' : 'text-amber-600'}`}
+                        />
+                        <span className="text-[10px] font-mono font-bold leading-none">C{ci + 1}</span>
+                      </button>
+
+                      {vars.map((v, vi) => {
+                        const inds = getIndicators(v);
+                        const vSelected = safeC === ci && safeV === vi && safeI === null;
+                        return (
+                          <div key={v.id} className="border-t border-slate-100">
                             <button
                               type="button"
-                              onClick={() => setSel({ c: ci, v: vi, i: null })}
-                              className="flex-1 min-w-0 flex items-center gap-2 pl-5 pr-2 py-1.5 text-left"
+                              onClick={() => selectOrClear({ c: ci, v: vi, i: null, qId: null })}
+                              title={`${ci + 1}.${vi + 1} ${v.label || 'Variable sin nombre'} (${formatWeight(sectionWeight(v))})`}
+                              className={`w-full py-1 px-1 flex flex-col items-center gap-0.5 text-center transition-colors ${
+                                vSelected ? 'bg-amber-100 text-slate-950' : 'hover:bg-slate-50 text-slate-700'
+                              }`}
                             >
                               <FormIcon name={v.icon_name} className="w-3.5 h-3.5 shrink-0 text-amber-600" />
-                              <span className={`text-[11px] truncate ${vSelected ? 'font-bold text-slate-900' : 'font-semibold text-slate-700'}`}>
-                                {ci + 1}.{vi + 1} {v.label || 'Variable sin nombre'}
+                              <span className="text-[10px] font-mono font-semibold leading-none">
+                                {ci + 1}.{vi + 1}
                               </span>
-                              {weightBadge(sectionWeight(v))}
                             </button>
-                            <button type="button" onClick={() => removeVariable(ci, vi)} className="p-1 text-slate-300 hover:text-rose-500">
-                              <Trash2 className="w-3 h-3" />
-                            </button>
+
+                            {inds.map((ind, ii) => {
+                              const iSelected = safeC === ci && safeV === vi && safeI === ii && safeQId === null;
+                              const indQs = ind.questions ?? [];
+                              const indNums = numberQuestions(indQs);
+                              return (
+                                <div key={ind.id} className="border-t border-slate-100/80">
+                                  <button
+                                    type="button"
+                                    onClick={() => selectOrClear({ c: ci, v: vi, i: ii, qId: null })}
+                                    title={`${ci + 1}.${vi + 1}.${ii + 1} ${ind.label || 'Indicador sin nombre'} (${indQs.length} preg.)`}
+                                    className={`w-full py-1 px-1 flex flex-col items-center gap-0.5 text-center transition-colors ${
+                                      iSelected ? 'bg-amber-50 text-slate-950 font-bold' : 'hover:bg-slate-50 text-slate-600'
+                                    }`}
+                                  >
+                                    <FormIcon name={ind.icon_name} className="w-3 h-3 shrink-0 text-slate-500" />
+                                    <span className="text-[9px] font-mono leading-none">
+                                      {ci + 1}.{vi + 1}.{ii + 1}
+                                    </span>
+                                  </button>
+                                  {indQs.length > 0 && (
+                                    <div className="flex flex-wrap justify-center gap-1 px-0.5 pt-0.5 pb-1 bg-slate-50/50">
+                                      {indQs.map((q) => {
+                                        const qNum = indNums[q.id] || '?';
+                                        const isSub = qNum.includes('.');
+                                        const qSelected = safeC === ci && safeV === vi && safeI === ii && safeQId === q.id;
+                                        return (
+                                          <button
+                                            key={q.id}
+                                            type="button"
+                                            onClick={() => selectOrClear({ c: ci, v: vi, i: ii, qId: q.id })}
+                                            title={`P${qNum}: ${q.label || 'Sin enunciado'}`}
+                                            className={`min-w-[1.5rem] h-5 px-1 rounded text-[10px] font-mono font-bold transition-colors ${
+                                              qSelected
+                                                ? 'bg-amber-500 text-slate-950'
+                                                : highlightId === q.id
+                                                  ? 'bg-amber-200 text-slate-950'
+                                                  : isSub
+                                                    ? 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-200'
+                                                    : 'bg-slate-200/80 text-slate-700 hover:bg-amber-200 hover:text-slate-950'
+                                            }`}
+                                          >
+                                            #{qNum}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
                           </div>
-                          {inds.map((ind, ii) => {
-                            const iSelected = safeC === ci && safeV === vi && safeI === ii;
-                            return (
-                              <div key={ind.id} className={`flex items-center pr-1 ${iSelected ? 'bg-amber-50' : ''}`}>
+                        );
+                      })}
+                    </div>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={addComponent}
+                  title="Agregar componente"
+                  aria-label="Agregar componente"
+                  className="w-full py-1.5 rounded-lg border border-dashed border-slate-300 text-slate-600 hover:border-amber-500 hover:text-amber-700 flex items-center justify-center"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setSel(ALL_SELECTION)}
+                  data-testid="select-all-form"
+                  className={`w-full px-3 py-2 rounded-xl border text-xs font-bold flex items-center gap-2 transition-colors ${
+                    safeC === null
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-200 hover:border-amber-400'
+                  }`}
+                >
+                  <LayoutList className={`w-3.5 h-3.5 shrink-0 ${safeC === null ? 'text-amber-400' : 'text-slate-500'}`} />
+                  <span className="truncate">Todo el formulario</span>
+                </button>
+                {sections.map((c, ci) => {
+                  const vars = getVariables(c);
+                  const cSelected = safeC === ci && safeV === null;
+                  return (
+                    <div key={c.id} className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+                      <div className={`flex items-center gap-1 pr-1 ${cSelected ? 'bg-slate-900 text-white' : ''}`}>
+                        <button
+                          type="button"
+                          onClick={() => selectOrClear({ c: ci, v: null, i: null, qId: null })}
+                          className="flex-1 min-w-0 flex items-center gap-2 px-3 py-2 text-left"
+                        >
+                          <FormIcon name={c.icon_name} className={`w-4 h-4 shrink-0 ${cSelected ? 'text-amber-400' : 'text-amber-600'}`} />
+                          <span className="text-xs font-bold truncate">
+                            C{ci + 1}. {c.label || 'Componente sin nombre'}
+                          </span>
+                          {weightBadge(sectionWeight(c), cSelected)}
+                        </button>
+                        <button type="button" onClick={() => moveComponent(ci, 'up')} disabled={ci === 0} className="p-1 opacity-60 hover:opacity-100 disabled:opacity-20">
+                          <ChevronUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button type="button" onClick={() => moveComponent(ci, 'down')} disabled={ci === sections.length - 1} className="p-1 opacity-60 hover:opacity-100 disabled:opacity-20">
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        </button>
+                        <button type="button" onClick={() => removeComponent(ci)} className="p-1 opacity-60 hover:text-rose-500 hover:opacity-100">
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="border-t border-slate-100 py-1">
+                        {vars.map((v, vi) => {
+                          const inds = getIndicators(v);
+                          const vSelected = safeC === ci && safeV === vi && safeI === null;
+                          return (
+                            <div key={v.id}>
+                              <div className={`flex items-center pr-1 ${vSelected ? 'bg-amber-100' : ''}`}>
                                 <button
                                   type="button"
-                                  onClick={() => setSel({ c: ci, v: vi, i: ii })}
-                                  className="flex-1 min-w-0 flex items-center gap-2 pl-9 pr-2 py-1 text-left"
+                                  onClick={() => selectOrClear({ c: ci, v: vi, i: null, qId: null })}
+                                  className="flex-1 min-w-0 flex items-center gap-2 pl-5 pr-2 py-1.5 text-left"
                                 >
-                                  <FormIcon name={ind.icon_name} className="w-3 h-3 shrink-0 text-slate-400" />
-                                  <span className={`text-[11px] truncate ${iSelected ? 'font-bold text-slate-900' : 'text-slate-600'}`}>
-                                    {ci + 1}.{vi + 1}.{ii + 1} {ind.label || 'Indicador sin nombre'}
+                                  <FormIcon name={v.icon_name} className="w-3.5 h-3.5 shrink-0 text-amber-600" />
+                                  <span className={`text-[11px] truncate ${vSelected ? 'font-bold text-slate-900' : 'font-semibold text-slate-700'}`}>
+                                    {ci + 1}.{vi + 1} {v.label || 'Variable sin nombre'}
                                   </span>
-                                  {weightBadge(sectionWeight(ind))}
+                                  {weightBadge(sectionWeight(v))}
                                 </button>
-                                <button type="button" onClick={() => removeIndicator(ci, vi, ii)} className="p-1 text-slate-300 hover:text-rose-500">
+                                <button type="button" onClick={() => removeVariable(ci, vi)} className="p-1 text-slate-300 hover:text-rose-500">
                                   <Trash2 className="w-3 h-3" />
                                 </button>
                               </div>
-                            );
-                          })}
-                          <button
-                            type="button"
-                            onClick={() => addIndicator(ci, vi)}
-                            className="w-full pl-9 pr-2 py-1 text-left text-[11px] font-semibold text-amber-700 hover:bg-amber-50 flex items-center gap-1"
-                          >
-                            <Plus className="w-3 h-3" /> Agregar indicador
-                          </button>
-                        </div>
-                      );
-                    })}
-                    <button
-                      type="button"
-                      onClick={() => addVariable(ci)}
-                      className="w-full pl-5 pr-2 py-1.5 text-left text-[11px] font-bold text-slate-700 hover:bg-slate-50 flex items-center gap-1"
-                    >
-                      <Plus className="w-3 h-3" /> Agregar variable
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-            <button
-              type="button"
-              onClick={addComponent}
-              className="w-full px-3 py-2 rounded-xl border border-dashed border-slate-300 text-xs font-bold text-slate-600 hover:border-amber-500 hover:text-amber-700 flex items-center justify-center gap-1.5"
-            >
-              <Plus className="w-3.5 h-3.5" /> Agregar componente
-            </button>
+                              {inds.map((ind, ii) => {
+                                const iSelected = safeC === ci && safeV === vi && safeI === ii && safeQId === null;
+                                const indQs = ind.questions ?? [];
+                                const indNums = numberQuestions(indQs);
+                                return (
+                                  <div key={ind.id}>
+                                    <div className={`flex items-center pr-1 ${iSelected ? 'bg-amber-100/70' : ''}`}>
+                                      <button
+                                        type="button"
+                                        onClick={() => selectOrClear({ c: ci, v: vi, i: ii, qId: null })}
+                                        className="flex-1 min-w-0 flex items-center gap-2 pl-9 pr-2 py-1 text-left"
+                                      >
+                                        <FormIcon name={ind.icon_name} className="w-3 h-3 shrink-0 text-slate-400" />
+                                        <span className={`text-[11px] truncate ${iSelected ? 'font-bold text-slate-900' : 'text-slate-600'}`}>
+                                          {ci + 1}.{vi + 1}.{ii + 1} {ind.label || 'Indicador sin nombre'}
+                                        </span>
+                                        {weightBadge(sectionWeight(ind))}
+                                      </button>
+                                      <button type="button" onClick={() => removeIndicator(ci, vi, ii)} className="p-1 text-slate-300 hover:text-rose-500">
+                                        <Trash2 className="w-3 h-3" />
+                                      </button>
+                                    </div>
+                                    {indQs.length > 0 && (
+                                      <div className="space-y-0.5 py-0.5">
+                                        {indQs.map((q) => {
+                                          const qNum = indNums[q.id] || '?';
+                                          const isSub = qNum.includes('.');
+                                          const qSelected = safeC === ci && safeV === vi && safeI === ii && safeQId === q.id;
+                                          return (
+                                            <button
+                                              key={q.id}
+                                              type="button"
+                                              onClick={() => selectOrClear({ c: ci, v: vi, i: ii, qId: q.id })}
+                                              title={`P${qNum}: ${q.label || 'Pregunta sin enunciado'}`}
+                                              className={`w-full ${isSub ? 'pl-14' : 'pl-11'} pr-2 py-1 text-left flex items-center gap-1.5 text-[11px] transition-colors ${
+                                                qSelected
+                                                  ? 'bg-amber-200/80 font-bold text-slate-950'
+                                                  : 'text-slate-600 hover:bg-amber-50/70 hover:text-slate-900'
+                                              }`}
+                                            >
+                                              {isSub && <CornerDownRight className="w-3 h-3 shrink-0 text-amber-600" />}
+                                              <span className="font-mono text-[10px] font-bold text-amber-700 shrink-0">#{qNum}</span>
+                                              <span className="truncate">{q.label || 'Pregunta sin enunciado'}</span>
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                              <button
+                                type="button"
+                                onClick={() => addIndicator(ci, vi)}
+                                className="w-full pl-9 pr-2 py-1 text-left text-[11px] font-semibold text-amber-700 hover:bg-amber-50 flex items-center gap-1"
+                              >
+                                <Plus className="w-3 h-3" /> Agregar indicador
+                              </button>
+                            </div>
+                          );
+                        })}
+                        <button
+                          type="button"
+                          onClick={() => addVariable(ci)}
+                          className="w-full pl-5 pr-2 py-1.5 text-left text-[11px] font-bold text-slate-700 hover:bg-slate-50 flex items-center gap-1"
+                        >
+                          <Plus className="w-3 h-3" /> Agregar variable
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={addComponent}
+                  className="w-full px-3 py-2 rounded-xl border border-dashed border-slate-300 text-xs font-bold text-slate-600 hover:border-amber-500 hover:text-amber-700 flex items-center justify-center gap-1.5"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Agregar componente
+                </button>
+              </>
+            )}
           </div>
 
           {/* Editor */}
-          <div className="overflow-y-auto p-5 space-y-5">
+          <div className="min-w-0 overflow-y-auto p-4 lg:p-5 space-y-5 bg-slate-50/40">
             {errorMsg && (
               <div className="flex items-start gap-2 p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -1892,104 +2956,258 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({ isOpen, onCl
               </div>
             )}
 
-            {component && safeV === null && (
-              <>
-                <h3 className="text-sm font-bold text-slate-900">Componente {safeC + 1}</h3>
-                <SectionMeta kindLabel="Componente" section={component} onChange={patchComponent} />
-                <p className="text-[11px] text-slate-500">
-                  Este componente tiene {variables.length} variable(s) y pesa{' '}
-                  <strong className="font-mono">{formatWeight(sectionWeight(component))}</strong> de {TARGET_WEIGHT}. Selecciónelas en el árbol para editarlas.
-                </p>
-              </>
-            )}
-
-            {component && variable && safeI === null && (
-              <>
-                <div className="text-[11px] text-slate-500">
-                  Componente {safeC + 1}: <strong className="text-slate-700">{component.label || 'sin nombre'}</strong>
-                </div>
-                <h3 className="text-sm font-bold text-slate-900">
-                  Variable {safeC + 1}.{(safeV ?? 0) + 1}
-                </h3>
-                <SectionMeta kindLabel="Variable" section={variable} onChange={patchVariable} />
-                <p className="text-[11px] text-slate-500">
-                  Esta variable tiene {indicators.length} indicador(es) y pesa{' '}
-                  <strong className="font-mono">{formatWeight(sectionWeight(variable))}</strong>. Selecciónelos en el árbol para editar sus preguntas.
-                </p>
-              </>
-            )}
-
-            {component && variable && indicator && (
-              <>
-                <div className="text-[11px] text-slate-500">
-                  Componente {safeC + 1}: <strong className="text-slate-700">{component.label || 'sin nombre'}</strong>
-                  {' › '}Variable {safeC + 1}.{(safeV ?? 0) + 1}: <strong className="text-slate-700">{variable.label || 'sin nombre'}</strong>
-                </div>
-                <h3 className="text-sm font-bold text-slate-900">
-                  Indicador {safeC + 1}.{(safeV ?? 0) + 1}.{(safeI ?? 0) + 1}
-                </h3>
-                <SectionMeta kindLabel="Indicador" section={indicator} onChange={patchIndicator} />
-
-                <div className="pt-2 border-t border-slate-200 space-y-3">
-                  <h4 className="text-xs font-bold text-slate-900">
-                    Preguntas del indicador ({questions.length}) · peso{' '}
-                    <span className="font-mono text-emerald-700">{formatWeight(sectionWeight(indicator))}</span>
-                  </h4>
-                  {questions.map((q, qi) => (
-                    <QuestionEditor
-                      key={q.id}
-                      highlighted={highlightId === q.id}
-                      form={draftForm}
-                      question={q}
-                      number={numbering[q.id]}
-                      siblings={questions}
-                      index={qi}
-                      total={questions.length}
-                      sources={kindOf(q) === 'loop' ? sourceCandidates(draftForm, q) : []}
-                      onChange={(next) => patchQuestions((qs) => void (qs[qi] = next))}
-                      onMove={(dir) => patchQuestions((qs) => void move(qs, qi, dir))}
-                      onRemove={() => {
-                        if (questions.length <= 1) return alert('El indicador necesita al menos una pregunta.');
-                        patchQuestions((qs) => {
-                          qs.splice(qi, 1);
-                          // Limpia dependencias y referencias si se elimina esta pregunta.
-                          qs.forEach((x) => {
-                            if (x.depends_on?.question_id === q.id) x.depends_on = null;
-                            if (x.dependencies?.length) {
-                              x.dependencies = x.dependencies.filter((d) => d.question_id !== q.id);
-                              x.depends_on = x.dependencies[0] ?? null;
-                            }
-                            if (x.source_question_id === q.id) x.source_question_id = null;
-                            if (x.loop_references?.length) {
-                              x.loop_references = x.loop_references.filter((r) => r.source_question_id !== q.id);
-                              x.source_question_id = x.loop_references[0]?.source_question_id ?? null;
-                            }
-                          });
-                        });
-                      }}
-                    />
-                  ))}
-
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <span className="text-[11px] font-semibold text-slate-500">Agregar pregunta:</span>
-                    {QUESTION_KINDS.map((k) => (
+            {safeC !== null && selectedComponent && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2 text-xs">
+                <div className="flex flex-wrap items-center gap-1.5 min-w-0 text-slate-700">
+                  <button
+                    type="button"
+                    onClick={() => setSel(ALL_SELECTION)}
+                    className="font-semibold text-amber-800 hover:underline"
+                  >
+                    Todo el formulario
+                  </button>
+                  <span className="text-slate-400">›</span>
+                  <button
+                    type="button"
+                    onClick={() => setSel({ c: safeC, v: null, i: null, qId: null })}
+                    className={safeV === null ? 'font-bold text-slate-950' : 'hover:underline'}
+                  >
+                    C{safeC + 1}
+                  </button>
+                  {safeV !== null && (
+                    <>
+                      <span className="text-slate-400">›</span>
                       <button
-                        key={k.value}
                         type="button"
-                        onClick={() => addQuestion(k.value)}
-                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors ${
-                          k.value === 'loop'
-                            ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
-                            : 'border-slate-200 bg-white text-slate-700 hover:border-slate-400'
-                        }`}
+                        onClick={() => setSel({ c: safeC, v: safeV, i: null, qId: null })}
+                        className={safeI === null ? 'font-bold text-slate-950' : 'hover:underline'}
                       >
-                        + {k.label}
+                        {safeC + 1}.{safeV + 1}
                       </button>
-                    ))}
-                  </div>
+                    </>
+                  )}
+                  {safeV !== null && safeI !== null && (
+                    <>
+                      <span className="text-slate-400">›</span>
+                      <button
+                        type="button"
+                        onClick={() => setSel({ c: safeC, v: safeV, i: safeI, qId: null })}
+                        className={safeQId === null ? 'font-bold text-slate-950' : 'hover:underline'}
+                      >
+                        {safeC + 1}.{safeV + 1}.{safeI + 1}
+                      </button>
+                    </>
+                  )}
+                  {safeQId !== null && selectedIndicator && (() => {
+                    const qNums = numberQuestions(selectedIndicator.questions ?? []);
+                    const selNum = qNums[safeQId];
+                    const childCount = (selectedIndicator.questions ?? []).filter(
+                      (q) => q.id !== safeQId && selNum && qNums[q.id]?.startsWith(`${selNum}.`)
+                    ).length;
+                    return (
+                      <>
+                        <span className="text-slate-400">›</span>
+                        <span className="font-bold text-slate-950">
+                          {selNum?.includes('.') ? 'Subpregunta' : 'Pregunta'} #{selNum || '?'}
+                          {childCount > 0 ? ` y ${childCount} subpregunta${childCount === 1 ? '' : 's'}` : ''}
+                        </span>
+                      </>
+                    );
+                  })()}
                 </div>
-              </>
+                <button
+                  type="button"
+                  data-testid="clear-tree-selection"
+                  onClick={() => setSel(ALL_SELECTION)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-white border border-amber-300 px-2.5 py-1 text-[11px] font-bold text-amber-900 hover:bg-amber-100 shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" /> Ver todo
+                </button>
+              </div>
             )}
+
+            {(safeC === null
+              ? sections.map((c, ci) => ({ c, ci }))
+              : sections[safeC]
+                ? [{ c: sections[safeC], ci: safeC }]
+                : []
+            ).map(({ c, ci }) => {
+              const compVars = getVariables(c);
+              const visibleVars =
+                safeV === null
+                  ? compVars.map((v, vi) => ({ v, vi }))
+                  : compVars[safeV]
+                    ? [{ v: compVars[safeV], vi: safeV }]
+                    : [];
+
+              return (
+                <section key={c.id} className="rounded-2xl border border-slate-200 bg-white p-3 xl:p-4 space-y-4 shadow-2xs">
+                  {safeV === null && (
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="text-sm font-bold text-slate-900">Componente {ci + 1}</h3>
+                        <span className="text-[11px] text-slate-500">
+                          {compVars.length} variable(s) · peso{' '}
+                          <strong className="font-mono">{formatWeight(sectionWeight(c))}</strong>/{TARGET_WEIGHT}
+                        </span>
+                      </div>
+                      <SectionMeta kindLabel="Componente" section={c} onChange={(u) => patchComponentAt(ci, u)} />
+                    </div>
+                  )}
+
+                  {visibleVars.map(({ v, vi }) => {
+                    const varInds = getIndicators(v);
+                    const visibleInds =
+                      safeI === null
+                        ? varInds.map((ind, ii) => ({ ind, ii }))
+                        : varInds[safeI]
+                          ? [{ ind: varInds[safeI], ii: safeI }]
+                          : [];
+
+                    return (
+                      <div
+                        key={v.id}
+                        className={
+                          safeV === null
+                            ? 'rounded-xl border border-slate-200 bg-slate-50/50 p-2.5 xl:p-3.5 space-y-4'
+                            : 'space-y-4'
+                        }
+                      >
+                        {safeI === null && (
+                          <div className="space-y-2.5">
+                            {safeV !== null && (
+                              <div className="text-[11px] text-slate-500">
+                                Componente {ci + 1}: <strong className="text-slate-700">{c.label || 'sin nombre'}</strong>
+                              </div>
+                            )}
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <h4 className="text-sm font-bold text-slate-900">
+                                Variable {ci + 1}.{vi + 1}
+                              </h4>
+                              <span className="text-[11px] text-slate-500">
+                                {varInds.length} indicador(es) · peso{' '}
+                                <strong className="font-mono">{formatWeight(sectionWeight(v))}</strong>
+                              </span>
+                            </div>
+                            <SectionMeta kindLabel="Variable" section={v} onChange={(u) => patchVariableAt(ci, vi, u)} />
+                          </div>
+                        )}
+
+                        {visibleInds.map(({ ind, ii }) => {
+                          const indQs = ind.questions ?? [];
+                          const indNumbering = numberQuestions(indQs);
+                          const selNum = safeQId ? indNumbering[safeQId] : undefined;
+                          const visibleQs = indQs
+                            .map((q, qi) => ({ q, qi }))
+                            .filter(({ q }) => {
+                              if (!safeQId) return true;
+                              if (q.id === safeQId) return true;
+                              const qNum = indNumbering[q.id];
+                              return Boolean(selNum && qNum && qNum.startsWith(`${selNum}.`));
+                            });
+
+                          return (
+                            <div
+                              key={ind.id}
+                              className={
+                                safeI === null
+                                  ? 'rounded-xl border border-slate-200 bg-white p-2.5 xl:p-3.5 space-y-3'
+                                  : 'space-y-3'
+                              }
+                            >
+                              {safeQId === null && (
+                                <div className="space-y-2.5">
+                                  {safeI !== null && (
+                                    <div className="text-[11px] text-slate-500">
+                                      Componente {ci + 1}: <strong className="text-slate-700">{c.label || 'sin nombre'}</strong>
+                                      {' › '}Variable {ci + 1}.{vi + 1}:{' '}
+                                      <strong className="text-slate-700">{v.label || 'sin nombre'}</strong>
+                                    </div>
+                                  )}
+                                  <h4 className="text-sm font-bold text-slate-900">
+                                    Indicador {ci + 1}.{vi + 1}.{ii + 1}
+                                  </h4>
+                                  <SectionMeta
+                                    kindLabel="Indicador"
+                                    section={ind}
+                                    onChange={(u) => patchIndicatorAt(ci, vi, ii, u)}
+                                  />
+                                </div>
+                              )}
+
+                              <div className={`${safeQId === null ? 'pt-2 border-t border-slate-200' : ''} space-y-3`}>
+                                {safeQId === null && (
+                                  <h5 className="text-xs font-bold text-slate-900">
+                                    Preguntas del indicador ({indQs.length}) · peso{' '}
+                                    <span className="font-mono text-emerald-700">{formatWeight(sectionWeight(ind))}</span>
+                                  </h5>
+                                )}
+
+                                {visibleQs.map(({ q, qi }) => (
+                                  <QuestionEditor
+                                    key={q.id}
+                                    highlighted={highlightId === q.id}
+                                    form={draftForm}
+                                    question={q}
+                                    number={indNumbering[q.id]}
+                                    siblings={indQs}
+                                    index={qi}
+                                    total={indQs.length}
+                                    sources={kindOf(q) === 'loop' ? sourceCandidates(draftForm, q) : []}
+                                    onChange={(next) => patchQuestionsAt(ci, vi, ii, (qs) => void (qs[qi] = next))}
+                                    onMove={(dir) => patchQuestionsAt(ci, vi, ii, (qs) => void move(qs, qi, dir))}
+                                    onRemove={() => {
+                                      if (indQs.length <= 1) return alert('El indicador necesita al menos una pregunta.');
+                                      patchQuestionsAt(ci, vi, ii, (qs) => {
+                                        qs.splice(qi, 1);
+                                        // Limpia dependencias y referencias si se elimina esta pregunta.
+                                        qs.forEach((x) => {
+                                          if (x.depends_on?.question_id === q.id) x.depends_on = null;
+                                          if (x.dependencies?.length) {
+                                            x.dependencies = x.dependencies.filter((d) => d.question_id !== q.id);
+                                            x.depends_on = x.dependencies[0] ?? null;
+                                          }
+                                          if (x.source_question_id === q.id) x.source_question_id = null;
+                                          if (x.loop_references?.length) {
+                                            x.loop_references = x.loop_references.filter((r) => r.source_question_id !== q.id);
+                                            x.source_question_id = x.loop_references[0]?.source_question_id ?? null;
+                                          }
+                                        });
+                                      });
+                                      if (safeQId === q.id) setSel({ c: ci, v: vi, i: ii, qId: null });
+                                    }}
+                                  />
+                                ))}
+
+                                {safeQId === null && (
+                                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                                    <span className="text-[11px] font-semibold text-slate-500">Agregar pregunta:</span>
+                                    {QUESTION_KINDS.map((k) => (
+                                      <button
+                                        key={k.value}
+                                        type="button"
+                                        onClick={() => addQuestionAt(ci, vi, ii, k.value)}
+                                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors ${
+                                          k.value === 'loop'
+                                            ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                                            : 'border-slate-200 bg-white text-slate-700 hover:border-slate-400'
+                                        }`}
+                                      >
+                                        + {k.label}
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })}
+                </section>
+              );
+            })}
           </div>
         </div>
 
@@ -2010,18 +3228,20 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({ isOpen, onCl
           </div>
           <div className="flex items-center gap-2 justify-end">
             <button disabled={isSaving} onClick={onClose} className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl">
-              Cancelar
+              {asPage ? 'Volver a formularios' : 'Cancelar'}
             </button>
             <button
               onClick={handleSave}
-              disabled={isSaving}
+              disabled={isSaving || sync.remoteSaving}
               className="px-5 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold rounded-xl flex items-center gap-1.5 disabled:opacity-50"
             >
               <Check className="w-4 h-4" />
-              {isSaving ? 'Guardando…' : 'Guardar formulario'}
+              {sync.remoteSaving ? 'Guardando en otra pestaña…' : isSaving ? 'Guardando…' : 'Guardar formulario'}
             </button>
           </div>
         </div>
+        </>
+        )}
       </div>
     </div>
     </FileTypesCtx.Provider>

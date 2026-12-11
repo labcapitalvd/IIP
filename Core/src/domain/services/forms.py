@@ -460,7 +460,12 @@ class FormService:
             criteria.append((question, question_data))
             section.questions.append(question)
             built[question_data.code] = question
-            if question_data.dependencies or question_data.depends_on:
+            has_field_deps = any(
+                f.dependencies
+                for g in question_data.card_template.field_groups
+                for f in g.fields
+            )
+            if question_data.dependencies or question_data.depends_on or has_field_deps:
                 pending.append((question_data, question, built))
 
         return section
@@ -539,6 +544,7 @@ class FormService:
             display_order=field_data.display_order,
             max_choices=field_data.max_choices if field_type.code == "multi_choice" else None,
             is_card_title=bool(field_data.is_card_title) if field_type.code == "text" else False,
+            dependency_mode=field_data.dependency_mode,
             field_type=field_type,
         )
 
@@ -804,6 +810,107 @@ class FormService:
                 raise QuestionDependencyError(
                     f"Question '{qdata.code}' has a circular chain of visibility dependencies."
                 )
+
+        # Dependencias locales entre subcampos de una misma pregunta bucle
+        for qdata, question, _ in pending:
+            field_pairs = [
+                (fdata, field)
+                for gdata, g in zip(
+                    qdata.card_template.field_groups, question.card_template.field_groups
+                )
+                for fdata, field in zip(gdata.fields, g.fields)
+            ]
+            if not any(fdata.dependencies for fdata, _ in field_pairs):
+                continue
+            if not qdata.is_loop:
+                raise QuestionDependencyError(
+                    f"Question '{qdata.code}': field-level dependencies are only allowed inside loop questions."
+                )
+
+            fields_by_code = {field.code: field for _, field in field_pairs}
+            field_parents_of: dict[int, list[Field]] = {}
+            for fdata, target_field in field_pairs:
+                if not fdata.dependencies:
+                    continue
+                seen_fpairs: set[tuple[str, str]] = set()
+                seen_fsingle: set[str] = set()
+                for fdep in fdata.dependencies:
+                    pair_key = (fdep.depends_on_field_code, repr(fdep.expected_value))
+                    if pair_key in seen_fpairs:
+                        raise QuestionDependencyError(
+                            f"Question '{qdata.code}' field '{fdata.code}': duplicate dependency on '{fdep.depends_on_field_code}'."
+                        )
+                    seen_fpairs.add(pair_key)
+
+                    parent_field = fields_by_code.get(fdep.depends_on_field_code)
+                    if parent_field is None:
+                        raise QuestionDependencyError(
+                            f"Question '{qdata.code}' field '{fdata.code}' depends on '{fdep.depends_on_field_code}', which does not exist in the same loop."
+                        )
+                    if parent_field is target_field:
+                        raise QuestionDependencyError(
+                            f"Question '{qdata.code}' field '{fdata.code}' cannot depend on itself."
+                        )
+
+                    ftype = parent_field.field_type.code
+                    if ftype == "boolean" or (ftype == "single_choice" and fdata.dependency_mode == "AND"):
+                        if fdep.depends_on_field_code in seen_fsingle:
+                            raise QuestionDependencyError(
+                                f"Question '{qdata.code}' field '{fdata.code}': multiple dependencies on '{fdep.depends_on_field_code}' are not valid for '{ftype}' in '{fdata.dependency_mode}' mode."
+                            )
+                        seen_fsingle.add(fdep.depends_on_field_code)
+                    if ftype == "boolean":
+                        if not isinstance(fdep.expected_value, bool):
+                            raise QuestionDependencyError(
+                                f"Question '{qdata.code}' field '{fdata.code}': boolean parent '{fdep.depends_on_field_code}' requires a boolean expected_value."
+                            )
+                    elif ftype in ("single_choice", "multi_choice"):
+                        valid_codes = {c.code for c in parent_field.field_choices}
+                        vals = (
+                            fdep.expected_value
+                            if isinstance(fdep.expected_value, list)
+                            else [fdep.expected_value]
+                        )
+                        if not vals or any(not isinstance(v, str) or v not in valid_codes for v in vals):
+                            raise QuestionDependencyError(
+                                f"Question '{qdata.code}' field '{fdata.code}': expected_value {fdep.expected_value!r} does not match choices of '{fdep.depends_on_field_code}'."
+                            )
+                    else:
+                        raise QuestionDependencyError(
+                            f"Question '{qdata.code}' field '{fdata.code}' depends on '{fdep.depends_on_field_code}' (type '{ftype}'), which is not supported for dependencies."
+                        )
+
+                    field_parents_of.setdefault(id(target_field), []).append(parent_field)
+                    uow.session.add(
+                        FieldDependency(
+                            target_field_id=target_field.id,
+                            depends_on_field_id=parent_field.id,
+                            relational_operator_id=operator.id,
+                            expected_value={"value": fdep.expected_value},
+                        )
+                    )
+
+            f_visiting: set[int] = set()
+            f_visited: set[int] = set()
+
+            def has_field_cycle(fid: int) -> bool:
+                if fid in f_visiting:
+                    return True
+                if fid in f_visited:
+                    return False
+                f_visiting.add(fid)
+                for p in field_parents_of.get(fid, ()):
+                    if has_field_cycle(id(p)):
+                        return True
+                f_visiting.remove(fid)
+                f_visited.add(fid)
+                return False
+
+            for fdata, target_field in field_pairs:
+                if has_field_cycle(id(target_field)):
+                    raise QuestionDependencyError(
+                        f"Question '{qdata.code}' field '{fdata.code}' has a circular chain of local dependencies."
+                    )
 
     def _build_field_choice(self, choice_data: CreateFieldChoiceRequest) -> FieldChoice:
         choice = FieldChoice(

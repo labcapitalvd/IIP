@@ -2,8 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, ChevronDown, Plus, Trash2 } from 'lucide-react';
 import { useFormSubmission } from '../../../context/FormSubmissionContext';
 import { FormQuestion, FormSection } from '../../../types';
-import { allQuestions, kindOf, numberQuestions, questionDeps, questionLoopRefs, unpackMultiChoice } from '../../../utils/formTree';
-import { activeQuestionFields, activeQuestions, isFilled, visibleFields } from '../../../utils/guidedForm';
+import { allQuestions, isLoopShareInfoPair, kindOf, numberQuestions, questionDeps, questionLoopRefs, unpackMultiChoice } from '../../../utils/formTree';
+import { activeQuestionFields, activeQuestions, isFilled, visibleFields, visibleLoopFields } from '../../../utils/guidedForm';
 import { FieldInput } from './FieldInput';
 
 type CardEntry = { id: string; title: string; answers: Record<string, any>; parent_id?: string | null };
@@ -76,6 +76,12 @@ export const IndicatorForm: React.FC<{ indicator: FormSection }> = ({ indicator 
     depQuestionIds: string[];
     nextVal: any;
   } | null>(null);
+  const [confirmDeleteCard, setConfirmDeleteCard] = useState<{
+    questionId: string;
+    entryId: string;
+    title: string;
+    dependents: number;
+  } | null>(null);
 
   // Acordeones: se permiten varios abiertos a la vez. El contenido permanece montado (solo oculto)
   // y las respuestas viven en el contexto, por lo que nada se pierde al contraer/expandir.
@@ -104,7 +110,15 @@ export const IndicatorForm: React.FC<{ indicator: FormSection }> = ({ indicator 
 
   const removeCard = (q: FormQuestion, entry: CardEntry) => {
     const n = countDependentCards(entry.id);
-    if (n > 0 && !confirm(`Al eliminar «${entry.title || 'esta ficha'}» también se eliminarán ${n} ficha(s) de otras preguntas que se refieren a ella. ¿Continuar?`)) return;
+    if (n > 0) {
+      setConfirmDeleteCard({
+        questionId: q.id,
+        entryId: entry.id,
+        title: entry.title || 'esta ficha',
+        dependents: n,
+      });
+      return;
+    }
     removeCardEntry(q.id, entry.id);
   };
 
@@ -143,18 +157,54 @@ export const IndicatorForm: React.FC<{ indicator: FormSection }> = ({ indicator 
           )}
         </div>
         <div id={panelId} role="region" hidden={!open} className="grid gap-4 border-t border-iip-line p-4 md:grid-cols-2">
-          {visibleFields(q).map((f) => (
-            <div key={f.id} className={f.field_type_code === 'text' ? 'md:col-span-2' : ''}>
-              <FieldInput
-                field={f}
-                domId={`${entry.id}_${f.id}`}
-                value={entry.answers[f.id]}
-                error={errors[`${entry.id}_${f.id}`]}
-                loopName={entry.title?.trim() || fallback}
-                onChange={(v) => setCardEntryFieldValue(q.id, entry.id, f.id, v)}
-              />
-            </div>
-          ))}
+          {(() => {
+            const allCardFields = visibleFields(q);
+            const visFields = visibleLoopFields(q, entry.answers);
+            const nodes: React.ReactNode[] = [];
+            for (let idx = 0; idx < visFields.length; idx += 1) {
+              const f = visFields[idx];
+              if (isLoopShareInfoPair(visFields, idx)) {
+                const companion = visFields[idx + 1];
+                nodes.push(
+                  <div key={f.id} className="md:col-span-2 space-y-3">
+                    <FieldInput
+                      field={f}
+                      domId={`${entry.id}_${f.id}`}
+                      value={entry.answers[f.id]}
+                      error={errors[`${entry.id}_${f.id}`]}
+                      loopName={entry.title?.trim() || fallback}
+                      onChange={(v) => setCardEntryFieldValue(q.id, entry.id, f.id, v)}
+                    />
+                    <FieldInput
+                      field={companion}
+                      domId={`${entry.id}_${companion.id}`}
+                      value={entry.answers[companion.id]}
+                      error={errors[`${entry.id}_${companion.id}`]}
+                      loopName={entry.title?.trim() || fallback}
+                      onChange={(v) => setCardEntryFieldValue(q.id, entry.id, companion.id, v)}
+                    />
+                  </div>
+                );
+                idx += 1;
+              } else {
+                const rawIdx = allCardFields.findIndex((af) => af.id === f.id);
+                const isCollapsedShareInfo = rawIdx >= 0 && isLoopShareInfoPair(allCardFields, rawIdx);
+                nodes.push(
+                  <div key={f.id} className={f.field_type_code === 'text' || isCollapsedShareInfo ? 'md:col-span-2' : ''}>
+                    <FieldInput
+                      field={f}
+                      domId={`${entry.id}_${f.id}`}
+                      value={entry.answers[f.id]}
+                      error={errors[`${entry.id}_${f.id}`]}
+                      loopName={entry.title?.trim() || fallback}
+                      onChange={(v) => setCardEntryFieldValue(q.id, entry.id, f.id, v)}
+                    />
+                  </div>
+                );
+              }
+            }
+            return nodes;
+          })()}
         </div>
       </li>
     );
@@ -172,6 +222,44 @@ export const IndicatorForm: React.FC<{ indicator: FormSection }> = ({ indicator 
 
   return (
     <div className="space-y-8">
+      {confirmDeleteCard && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="del-card-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-iip-ink/60 p-4"
+          onKeyDown={(e) => e.key === 'Escape' && setConfirmDeleteCard(null)}
+        >
+          <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-4">
+            <h4 id="del-card-title" className="text-base font-extrabold text-iip-ink">
+              ¿Eliminar «{confirmDeleteCard.title}»?
+            </h4>
+            <p className="text-sm text-iip-muted">
+              Al eliminar esta ficha también se eliminarán {confirmDeleteCard.dependents} ficha(s) de otras preguntas que se refieren a ella.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                autoFocus
+                onClick={() => setConfirmDeleteCard(null)}
+                className="iip-focus rounded-xl border border-iip-line px-4 py-2 text-sm font-bold text-iip-ink hover:bg-iip-bg"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  removeCardEntry(confirmDeleteCard.questionId, confirmDeleteCard.entryId);
+                  setConfirmDeleteCard(null);
+                }}
+                className="iip-focus rounded-xl bg-rose-600 px-4 py-2 text-sm font-bold text-white hover:bg-rose-700"
+              >
+                Eliminar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {errorList.length > 0 && <ErrorSummary errors={errorList} onReveal={(ids) => setOpenIds((prev) => new Set([...prev, ...ids]))} entries={cardEntries} />}
       {questions.map((q) => {
         const num = numbering[q.id];
@@ -248,7 +336,7 @@ export const IndicatorForm: React.FC<{ indicator: FormSection }> = ({ indicator 
         const single = fields.length === 1;
         const share = kindOf(q) === 'share_info';
         return (
-          <section key={q.id} className="space-y-3" aria-label={q.label}>
+          <section key={q.id} id={`${q.id}-wrap`} className="scroll-mt-24 space-y-3" aria-label={q.label}>
             {statement}
             <div className="space-y-4">
               {fields.map((f, fi) => (

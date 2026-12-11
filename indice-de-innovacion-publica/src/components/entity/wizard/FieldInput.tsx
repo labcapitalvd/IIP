@@ -4,6 +4,7 @@ import { AlertCircle, Loader2, Paperclip, UploadCloud, X } from 'lucide-react';
 import { FileTypeInfo, FormField } from '../../../types';
 import { coreService } from '../../../services/coreService';
 import { computeFileSha256 } from '../../../services/driveUpload';
+import { useFormSubmission } from '../../../context/FormSubmissionContext';
 import { unpackMultiChoice, unpackSingleChoice } from '../../../utils/formTree';
 import { FileAccessActions } from '../../common/FileAccessActions';
 
@@ -85,6 +86,7 @@ const FileControl: React.FC<{
   a11y: Record<string, unknown>;
   loopName?: string;
 }> = ({ field, domId, value, onChange, borderCls, a11y, loopName }) => {
+  const { isPreview } = useFormSubmission();
   const abortRef = useRef<AbortController | null>(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -119,7 +121,10 @@ const FileControl: React.FC<{
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
-  const formats = useMemo(() => types.map((t) => t.extension).join(', '), [types]);
+  const formats = useMemo(
+    () => types.map((t) => t.extension.replace(/^\./, '').toUpperCase()).join(', '),
+    [types]
+  );
 
   const accept = useMemo<Accept | undefined>(() => {
     if (!types.length) return undefined;
@@ -178,6 +183,18 @@ const FileControl: React.FC<{
         let current = [...filesRef.current];
         for (const { file, hash } of prepared) {
           setProgress(0);
+          if (isPreview) {
+            const ref: UploadedFileRef = {
+              id: `preview-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              filename: file.name,
+              size: file.size,
+              filehash: hash ?? undefined,
+            };
+            current = maxFiles === 1 ? [ref] : [...current, ref];
+            filesRef.current = current;
+            onChange(maxFiles === 1 ? current[0] : current);
+            continue;
+          }
           const up = await coreService.uploadSupportFile(field.id, file, {
             onProgress: setProgress,
             signal: controller.signal,
@@ -208,7 +225,7 @@ const FileControl: React.FC<{
         setProgress(0);
       }
     },
-    [field.id, field.max_file_size, loopName, maxFiles, onChange]
+    [field.id, field.max_file_size, isPreview, loopName, maxFiles, onChange]
   );
 
   const onDrop = useCallback(
@@ -282,11 +299,17 @@ const FileControl: React.FC<{
               <span className="min-w-0 flex-1 truncate text-[15px] font-semibold text-iip-ink">
                 {item.filename}
               </span>
-              <FileAccessActions
-                fileId={item.id}
-                filename={item.filename}
-                onError={(msg) => setLocalError(msg || null)}
-              />
+              {item.id.startsWith('preview-') ? (
+                <span className="rounded-md bg-amber-50 border border-amber-200 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                  Simulado (modo prueba)
+                </span>
+              ) : (
+                <FileAccessActions
+                  fileId={item.id}
+                  filename={item.filename}
+                  onError={(msg) => setLocalError(msg || null)}
+                />
+              )}
               {maxFiles === 1 && (
                 <button
                   type="button"
@@ -316,6 +339,7 @@ const FileControl: React.FC<{
           type="button"
           onClick={open}
           disabled={busy}
+          aria-describedby={`${domId}-hint`}
           className={`iip-focus flex w-full flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed px-4 py-4 text-[15px] font-semibold text-iip-navy-700 transition-colors ${
             isDragActive
               ? 'border-iip-navy-700 bg-iip-sky'
@@ -360,11 +384,18 @@ const FileControl: React.FC<{
         </div>
       )}
 
-      <p className="text-xs text-iip-muted">
-        {formats ? `Formatos: ${formats}. ` : ''}
-        {field.max_file_size ? `Tamaño máximo: ${formatBytes(field.max_file_size)}. ` : ''}
-        {maxFiles > 1 ? `Hasta ${maxFiles} archivos. ` : ''}
-        Recuerda hacer clic en «Guardar borrador» para conservar este soporte en el servidor.
+      <p id={`${domId}-hint`} className="text-xs text-iip-muted">
+        {[
+          formats ? `Formatos: ${formats}` : '',
+          field.max_file_size ? `Máx. ${formatBytes(field.max_file_size)}` : '',
+          maxFiles > 1 ? `Hasta ${maxFiles} archivos` : '',
+        ]
+          .filter(Boolean)
+          .join(' · ')}
+        {(formats || field.max_file_size || maxFiles > 1) ? '. ' : ''}
+        {isPreview
+          ? 'Modo de prueba: este archivo es solo de simulación y no se sube al servidor.'
+          : 'Recuerda hacer clic en «Guardar borrador» para conservar este soporte en el servidor.'}
       </p>
       {localError && (
         <p role="alert" className="flex items-center gap-1.5 text-sm font-semibold text-rose-700">
@@ -383,6 +414,7 @@ export const FieldInput: React.FC<FieldInputProps> = ({ field, value, onChange, 
     'aria-required': field.is_required || undefined,
     'aria-invalid': hasError || undefined,
     'aria-describedby': hasError ? errId : undefined,
+    ...(hideLabel && field.label ? { 'aria-label': field.label } : {}),
   };
   const borderCls = hasError ? 'border-rose-400 bg-rose-50/50' : 'border-iip-line';
   const type = field.field_type_code;
@@ -425,6 +457,7 @@ export const FieldInput: React.FC<FieldInputProps> = ({ field, value, onChange, 
                   <input
                     type="text"
                     value={otherText}
+                    aria-label={c.text_input.placeholder || `Especifique para ${c.label}`}
                     maxLength={c.text_input.max_length ?? undefined}
                     placeholder={c.text_input.placeholder || 'Especifique…'}
                     onChange={(e) => onChange({ choice_id: c.id, other_text: e.target.value })}
@@ -481,6 +514,7 @@ export const FieldInput: React.FC<FieldInputProps> = ({ field, value, onChange, 
                   <input
                     type="text"
                     value={otherTexts[c.id] ?? ''}
+                    aria-label={c.text_input.placeholder || `Especifique para ${c.label}`}
                     maxLength={c.text_input.max_length ?? undefined}
                     placeholder={c.text_input.placeholder || 'Especifique…'}
                     onChange={(e) => emitMulti(selected, { ...otherTexts, [c.id]: e.target.value })}
