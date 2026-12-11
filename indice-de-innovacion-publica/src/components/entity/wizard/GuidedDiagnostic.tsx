@@ -98,6 +98,17 @@ export const GuidedDiagnostic: React.FC<Props> = ({ assignment, onExit, onSelect
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [synced, assignment.id]);
 
+  // 4) Aviso antes de salir si hay cambios sin confirmar en el servidor (HU-37).
+  useEffect(() => {
+    if (!ctx.hasUnsavedChanges || ctx.submitSuccess || stage === 'done') return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [ctx.hasUnsavedChanges, ctx.submitSuccess, stage]);
+
   const refs = useMemo(() => buildIndicatorRefs(rawForm, selectedComponentIds), [rawForm, selectedComponentIds]);
   const allRefs = useMemo(() => buildIndicatorRefs(rawForm, null), [rawForm]);
   const state = useMemo(() => ({ answers, cardEntries }), [answers, cardEntries]);
@@ -285,6 +296,7 @@ export const GuidedDiagnostic: React.FC<Props> = ({ assignment, onExit, onSelect
           isFirst={safeIndex === 0}
           isLast={safeIndex === refs.length - 1}
           isSaving={ctx.isSavingDraft}
+          hasUnsavedChanges={ctx.hasUnsavedChanges}
           savedAt={ctx.lastDraftSavedAt}
           saveError={saveError}
           onPrev={() => go(safeIndex - 1)}

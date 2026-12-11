@@ -57,6 +57,7 @@ interface FormSubmissionContextType {
   /** Guarda el borrador en el servidor (POST ?as_draft=true) y devuelve el id del radicado en borrador. */
   saveDraft: () => Promise<string>;
   isSavingDraft: boolean;
+  hasUnsavedChanges: boolean;
   lastDraftSavedAt: Date | null;
   /** Marca ISO de la última sincronización con el servidor (guardar borrador o cargar desde servidor). */
   localUpdatedAt: string | null;
@@ -96,6 +97,7 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode }> = (
   const { user } = useAuth();
   const [selectedComponentIds, setSelectedComponentIds] = useState<string[] | null>(null);
   const [isSavingDraft, setIsSavingDraft] = useState(false);
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [localUpdatedAt, setLocalUpdatedAt] = useState<string | null>(null);
   const lastDraftSavedAt = useMemo(() => {
     if (!localUpdatedAt) return null;
@@ -126,6 +128,7 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode }> = (
         const parsed = JSON.parse(saved);
         setAnswers(parsed.answers || {});
         setLocalUpdatedAt(typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null);
+        setHasUnsavedChanges(Boolean(parsed.dirty));
         // Borradores antiguos pudieron guardar referencias de ficha repetidas: se regeneran.
         const seen = new Set<string>();
         const fixed: Record<string, any[]> = {};
@@ -146,6 +149,7 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode }> = (
       setAnswers({});
       setCardEntries({});
       setLocalUpdatedAt(null);
+      setHasUnsavedChanges(false);
       // Seed an initial empty card for repeatable templates if none exists
       activeForm.sections.forEach((sec) => {
         sec.questions?.forEach((q) => {
@@ -233,9 +237,12 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode }> = (
   // Autosave draft (localUpdatedAt solo cambia al sincronizar con el servidor, no en cada tecla)
   useEffect(() => {
     if (Object.keys(answers).length > 0 || Object.keys(cardEntries).length > 0) {
-      localStorage.setItem(storageKey, JSON.stringify({ answers, cardEntries, updatedAt: localUpdatedAt }));
+      localStorage.setItem(
+        storageKey,
+        JSON.stringify({ answers, cardEntries, updatedAt: localUpdatedAt, dirty: hasUnsavedChanges })
+      );
     }
-  }, [answers, cardEntries, localUpdatedAt, storageKey]);
+  }, [answers, cardEntries, hasUnsavedChanges, localUpdatedAt, storageKey]);
 
   const activeSection = useMemo(() => {
     return activeForm.sections[activeSectionIndex] || activeForm.sections[0] || null;
@@ -298,6 +305,7 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode }> = (
 
   const setFieldValue = useCallback((fieldId: string, value: any) => {
     setAnswers((prev) => ({ ...prev, [fieldId]: value }));
+    setHasUnsavedChanges(true);
     setErrors((prev) => {
       const next = { ...prev };
       delete next[fieldId];
@@ -307,6 +315,7 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode }> = (
 
   const addCardEntry = useCallback((questionId: string, _templateId: string, initialTitle?: string, parentId?: string | null) => {
     const newId = `card-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+    setHasUnsavedChanges(true);
     setCardEntries((prev) => {
       const current = prev[questionId] || [];
       const count = current.length + 1;
@@ -347,6 +356,7 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode }> = (
 
   // Al quitar una tarjeta se quitan en cascada las que cuelgan de ella.
   const removeCardEntry = useCallback((questionId: string, entryId: string) => {
+    setHasUnsavedChanges(true);
     setCardEntries((prev) => {
       const gone = dependentsOf(prev, entryId);
       gone.add(entryId);
@@ -364,6 +374,7 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode }> = (
       .flatMap((g) => g.fields)
       .find((f) => f.is_card_title);
     const isTitleField = titleField?.id === fieldId;
+    setHasUnsavedChanges(true);
 
     setCardEntries((prev) => {
       const current = prev[questionId] || [];
@@ -398,6 +409,7 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode }> = (
   }, [activeForm]);
 
   const setCardEntryTitle = useCallback((questionId: string, entryId: string, title: string) => {
+    setHasUnsavedChanges(true);
     setCardEntries((prev) => {
       const current = prev[questionId] || [];
       const updated = current.map((item) => (item.id === entryId ? { ...item, title } : item));
@@ -650,6 +662,7 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode }> = (
       setLastSubmittedId(newSubmission.id);
       setSubmitSuccess(true);
       setLocalUpdatedAt(null);
+      setHasUnsavedChanges(false);
       localStorage.removeItem(storageKey);
       return newSubmission;
     } finally {
@@ -662,6 +675,7 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode }> = (
     try {
       const saved = await coreService.submitForm(activeForm.id, compileSubmissionPayload(), true);
       setLocalUpdatedAt(new Date().toISOString());
+      setHasUnsavedChanges(false);
       return saved.submission_id;
     } finally {
       setIsSavingDraft(false);
@@ -686,15 +700,17 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode }> = (
     setErrors({});
     setSubmitSuccess(false);
     setLastSubmittedId(null);
-    setActiveSectionIndex(0);
-    setLocalUpdatedAt(null);
-    localStorage.removeItem(storageKey);
+      setActiveSectionIndex(0);
+      setLocalUpdatedAt(null);
+      setHasUnsavedChanges(false);
+      localStorage.removeItem(storageKey);
   };
 
   const loadSubmissionForReview = (sub: EntitySubmission) => {
     setAnswers(sub.raw_answers || {});
     setCardEntries(sub.card_entries || {});
     setLocalUpdatedAt(sub.submitted_at || new Date().toISOString());
+    setHasUnsavedChanges(false);
     setActiveSectionIndex(0);
   };
 
@@ -731,6 +747,7 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode }> = (
         setFormErrors: setErrors,
         saveDraft,
         isSavingDraft,
+        hasUnsavedChanges,
         lastDraftSavedAt,
         localUpdatedAt,
       }}
