@@ -43,13 +43,26 @@ export const HelpPanel: React.FC<HelpPanelProps> = ({ component, variable, indic
 
   return (
     <aside aria-label="Ayuda contextual" className="rounded-3xl border border-iip-line bg-white p-4 shadow-sm sm:p-5">
-      <div role="tablist" aria-label="Nivel de ayuda" className="grid grid-cols-3 gap-1 rounded-2xl bg-iip-bg p-1">
+      <div
+        role="tablist"
+        aria-label="Nivel de ayuda"
+        className="grid grid-cols-3 gap-1 rounded-2xl bg-iip-bg p-1"
+        onKeyDown={(e) => {
+          if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+          e.preventDefault();
+          const idx = LEVELS.findIndex((l) => l.id === level);
+          const next = LEVELS[(idx + (e.key === 'ArrowRight' ? 1 : LEVELS.length - 1)) % LEVELS.length];
+          setLevel(next.id);
+          document.getElementById(`help-tab-${next.id}`)?.focus();
+        }}
+      >
         {LEVELS.map(({ id, label, icon: Icon }) => (
           <button
             key={id}
             role="tab"
             type="button"
             id={`help-tab-${id}`}
+            tabIndex={level === id ? 0 : -1}
             aria-selected={level === id}
             aria-controls="help-panel"
             onClick={() => setLevel(id)}
