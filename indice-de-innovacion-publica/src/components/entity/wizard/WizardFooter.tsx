@@ -8,6 +8,7 @@ interface Props {
   progress: number;
   isFirst: boolean;
   isLast: boolean;
+  isPreview?: boolean;
   isSaving: boolean;
   hasUnsavedChanges: boolean;
   savedAt: Date | null;
@@ -25,6 +26,7 @@ export const WizardFooter: React.FC<Props> = ({
   progress,
   isFirst,
   isLast,
+  isPreview = false,
   isSaving,
   hasUnsavedChanges,
   savedAt,
@@ -33,15 +35,17 @@ export const WizardFooter: React.FC<Props> = ({
   onNext,
   onSave,
 }) => {
-  const statusText = saveError
-    ? saveError
-    : isSaving
-      ? 'Guardando borrador…'
-      : hasUnsavedChanges
-        ? 'Cambios sin guardar'
-        : savedAt
-          ? `Borrador guardado a las ${time(savedAt)}`
-          : '';
+  const statusText = isPreview
+    ? ''
+    : saveError
+      ? saveError
+      : isSaving
+        ? 'Guardando borrador…'
+        : hasUnsavedChanges
+          ? 'Cambios sin guardar'
+          : savedAt
+            ? `Borrador guardado a las ${time(savedAt)}`
+            : '';
 
   return (
   <footer className="sticky bottom-0 z-20 border-t border-iip-line bg-white/95 backdrop-blur">
@@ -64,46 +68,50 @@ export const WizardFooter: React.FC<Props> = ({
       </div>
 
       <div className="ml-auto flex flex-wrap items-center gap-2.5 sm:gap-3">
-        <div className="flex items-center gap-2 text-xs" role="status" aria-live="polite">
-          {saveError ? (
-            <>
-              <span className="flex items-center gap-1 font-semibold text-rose-700">
-                <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span className="hidden sm:inline">{saveError}</span>
-                <span className="sm:hidden">Error al guardar</span>
-              </span>
-              <button
-                type="button"
-                onClick={onSave}
-                disabled={isSaving}
-                className="iip-focus inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-rose-50 px-2 py-1 font-bold text-rose-800 hover:bg-rose-100 disabled:opacity-60"
-              >
-                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Reintentar
-              </button>
-            </>
-          ) : isSaving ? (
-            <span className="flex items-center gap-1 font-semibold text-iip-navy">
-              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Guardando…
-            </span>
-          ) : hasUnsavedChanges ? (
-            <span className="flex items-center gap-1 font-semibold text-amber-700">
-              <Clock className="h-4 w-4 shrink-0" aria-hidden="true" /> Sin guardar
-            </span>
-          ) : savedAt ? (
-            <span className="flex items-center gap-1 font-semibold text-iip-green">
-              <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" /> Guardado {time(savedAt)}
-            </span>
-          ) : null}
-        </div>
-        <button
-          type="button"
-          onClick={onSave}
-          disabled={isSaving}
-          className="iip-focus flex items-center gap-2 rounded-xl border-2 border-iip-line bg-white px-3.5 py-1.5 text-sm font-bold text-iip-ink hover:bg-iip-bg disabled:opacity-60"
-        >
-          {isSaving ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Save className="h-4 w-4" aria-hidden="true" />}
-          {isSaving ? 'Guardando…' : 'Guardar borrador'}
-        </button>
+        {!isPreview && (
+          <>
+            <div className="flex items-center gap-2 text-xs" role="status" aria-live="polite">
+              {saveError ? (
+                <>
+                  <span className="flex items-center gap-1 font-semibold text-rose-700">
+                    <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span className="hidden sm:inline">{saveError}</span>
+                    <span className="sm:hidden">Error al guardar</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onSave}
+                    disabled={isSaving}
+                    className="iip-focus inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-rose-50 px-2 py-1 font-bold text-rose-800 hover:bg-rose-100 disabled:opacity-60"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Reintentar
+                  </button>
+                </>
+              ) : isSaving ? (
+                <span className="flex items-center gap-1 font-semibold text-iip-navy">
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Guardando…
+                </span>
+              ) : hasUnsavedChanges ? (
+                <span className="flex items-center gap-1 font-semibold text-amber-700">
+                  <Clock className="h-4 w-4 shrink-0" aria-hidden="true" /> Sin guardar
+                </span>
+              ) : savedAt ? (
+                <span className="flex items-center gap-1 font-semibold text-iip-green">
+                  <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" /> Guardado {time(savedAt)}
+                </span>
+              ) : null}
+            </div>
+            <button
+              type="button"
+              onClick={onSave}
+              disabled={isSaving}
+              className="iip-focus flex items-center gap-2 rounded-xl border-2 border-iip-line bg-white px-3.5 py-1.5 text-sm font-bold text-iip-ink hover:bg-iip-bg disabled:opacity-60"
+            >
+              {isSaving ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Save className="h-4 w-4" aria-hidden="true" />}
+              {isSaving ? 'Guardando…' : 'Guardar borrador'}
+            </button>
+          </>
+        )}
         <button
           type="button"
           onClick={onNext}

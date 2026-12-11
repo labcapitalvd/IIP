@@ -40,7 +40,14 @@ const AnswerValue: React.FC<{ field: FormField; value: any }> = ({ field, value 
             <div key={`${fileId}-${idx}`} className="flex flex-wrap items-center gap-2 rounded-lg border border-iip-line bg-white px-2.5 py-1 text-xs">
               <Paperclip className="h-3.5 w-3.5 shrink-0 text-iip-navy-700" aria-hidden="true" />
               <span className="min-w-0 flex-1 truncate font-semibold text-iip-ink">{filename}</span>
-              {fileId && <FileAccessActions fileId={fileId} filename={filename} compact onError={(m) => setFileErr(m || null)} />}
+              {fileId &&
+                (fileId.startsWith('preview-') ? (
+                  <span className="rounded-md bg-amber-50 border border-amber-200 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                    Simulado (modo prueba)
+                  </span>
+                ) : (
+                  <FileAccessActions fileId={fileId} filename={filename} compact onError={(m) => setFileErr(m || null)} />
+                ))}
             </div>
           );
         })}

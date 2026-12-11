@@ -33,8 +33,10 @@ export const QUESTION_KINDS: { value: QuestionKind; label: string }[] = [
   { value: 'loop', label: 'Bucle (tarjetas repetibles)' },
 ];
 
+export type LoopFieldKind = FormField['field_type_code'] | 'share_info';
+
 /** Tipos permitidos para los campos de una tarjeta de bucle. */
-export const LOOP_FIELD_KINDS: { value: FormField['field_type_code']; label: string }[] = [
+export const LOOP_FIELD_KINDS: { value: LoopFieldKind; label: string }[] = [
   { value: 'text', label: 'Texto' },
   { value: 'numeric', label: 'Numérica' },
   { value: 'date', label: 'Fecha' },
@@ -42,6 +44,7 @@ export const LOOP_FIELD_KINDS: { value: FormField['field_type_code']; label: str
   { value: 'multichoice', label: 'Selección múltiple' },
   { value: 'boolean', label: 'Sí / No' },
   { value: 'file', label: 'Archivo' },
+  { value: 'share_info', label: 'Brindar información' },
 ];
 
 export const kindToFieldType = (kind: Exclude<QuestionKind, 'loop' | 'share_info'>): FormField['field_type_code'] =>
@@ -161,6 +164,26 @@ export const questionFields = (q: FormQuestion): FormField[] =>
 /** «Brindar información» se guarda como dos campos: Sí/No + soporte (archivo). */
 export const isShareInfoFields = (fields: { field_type_code: string }[]): boolean =>
   fields.length === 2 && fields[0].field_type_code === 'boolean' && fields[1].field_type_code === 'file';
+
+/** Detecta si `fields[idx]` (boolean) y `fields[idx + 1]` (Soporte dependiente de Sí) forman un «Brindar información» en bucle. */
+export const isLoopShareInfoPair = (fields: FormField[], idx: number): boolean => {
+  const first = fields[idx];
+  const second = fields[idx + 1];
+  if (!first || !second) return false;
+  if (first.field_type_code !== 'boolean' || second.field_type_code !== 'file') return false;
+  const deps = second.dependencies ?? [];
+  if (deps.length !== 1) return false;
+  const dep = deps[0];
+  if (dep.field_id !== first.id) return false;
+  if ((dep.operator_code ?? 'eq') !== 'eq') return false;
+  if (dep.value !== true && String(dep.value).toLowerCase() !== 'true') return false;
+  const lbl = (second.label || '').trim().toLowerCase();
+  return !lbl || lbl === 'soporte';
+};
+
+/** Verdadero cuando `fields[idx]` es el archivo interno de un «Brindar información» dentro de un bucle. */
+export const isLoopShareInfoCompanion = (fields: FormField[], idx: number): boolean =>
+  idx > 0 && isLoopShareInfoPair(fields, idx - 1);
 
 /** Tipo efectivo de una pregunta (tolera datos antiguos sin `question_kind`). */
 export const kindOf = (q: FormQuestion): QuestionKind => {
@@ -415,13 +438,50 @@ export interface FormIssue {
   questionId?: string;
 }
 
+export interface FormCheckItem extends FormIssue {
+  id: string;
+  severity: 'error' | 'warning';
+}
+
+const isChoiceValueValid = (field: FormField, expected: boolean | string | string[]): boolean => {
+  if (field.field_type_code === 'boolean') return typeof expected === 'boolean';
+  if (!isChoiceType(field.field_type_code)) return false;
+  const choices = field.choices ?? [];
+  if (choices.length === 0) return false;
+  const vals = Array.isArray(expected) ? expected : [expected];
+  if (vals.length === 0) return false;
+  return vals.every((v) => typeof v === 'string' && choices.some((c) => c.code === v || c.id === v));
+};
+
 /**
- * Validación previa al guardado. Devuelve el primer problema (con su ubicación) o null.
- * Los pesos de todas las preguntas deben sumar exactamente 100.
+ * Análisis completo de errores (bloqueantes al guardar) y advertencias de configuración (HU-42a).
+ * No reporta como advertencia opciones "Otro" sin texto adicional ni bucles sin `is_card_title`.
  */
-export const findFormIssue = (form: IIPForm): FormIssue | null => {
+export const analyzeFormConfig = (form: IIPForm): FormCheckItem[] => {
+  const items: FormCheckItem[] = [];
+  const push = (
+    severity: 'error' | 'warning',
+    message: string,
+    c: number,
+    v: number | null,
+    i: number | null,
+    questionId?: string
+  ) => {
+    items.push({
+      id: `${severity}-${c}-${v ?? 'x'}-${i ?? 'x'}-${questionId ?? 'x'}-${items.length}`,
+      severity,
+      message,
+      c,
+      v,
+      i,
+      questionId,
+    });
+  };
+
   const byId = new Map<string, FormQuestion>();
-  allIndicators(form).forEach((ind) => (ind.questions ?? []).forEach((q) => byId.set(q.id, q)));
+  const allQs = allQuestions(form);
+  allQs.forEach((q) => byId.set(q.id, q));
+
   const hasLoopCycle = (start: FormQuestion): boolean => {
     const visiting = new Set<string>();
     const dfs = (node: FormQuestion): boolean => {
@@ -450,34 +510,116 @@ export const findFormIssue = (form: IIPForm): FormIssue | null => {
     };
     return dfs(start);
   };
-  if (!form.sections.length) return { message: 'El formulario necesita al menos un componente.', c: 0, v: null, i: null };
+
+  // Detectar preguntas con condición imposible (directa o encadenada a otra imposible, con punto fijo acotado).
+  const isSingleQuestionDepBad = (
+    dep: QuestionDependency,
+    depMode: 'AND' | 'OR',
+    siblings: QuestionDependency[],
+    impossibleSet: Set<string>
+  ): boolean => {
+    const parent = byId.get(dep.question_id);
+    if (!parent) return true;
+    const pf = dep.field_id
+      ? questionFields(parent).find((x) => x.id === dep.field_id)
+      : questionFields(parent)[0];
+    if (!pf || !isChoiceValueValid(pf, dep.value)) return true;
+    if (impossibleSet.has(parent.id)) return true;
+    if (depMode === 'AND' && (pf.field_type_code === 'boolean' || pf.field_type_code === 'singlechoice')) {
+      const sameParent = siblings.filter((s) => s.question_id === dep.question_id && (s.field_id ?? pf.id) === pf.id);
+      if (sameParent.length > 1 && new Set(sameParent.map((s) => String(s.value))).size > 1) return true;
+    }
+    return false;
+  };
+
+  const impossibleQuestions = new Set<string>();
+  for (let pass = 0; pass <= allQs.length; pass++) {
+    let changed = false;
+    for (const q of allQs) {
+      if (impossibleQuestions.has(q.id)) continue;
+      const deps = questionDeps(q);
+      if (deps.length === 0) continue;
+      const mode = q.dependency_mode ?? 'AND';
+      const badList = deps.map((d) => isSingleQuestionDepBad(d, mode, deps, impossibleQuestions));
+      const isBad = mode === 'OR' ? badList.every(Boolean) : badList.some(Boolean);
+      if (isBad) {
+        impossibleQuestions.add(q.id);
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+
+  const impossibleLocalFields = (qFields: FormField[]): Set<string> => {
+    const fById = new Map(qFields.map((f) => [f.id, f]));
+    const badSet = new Set<string>();
+    const isSingleFieldDepBad = (
+      fd: NonNullable<FormField['dependencies']>[number],
+      mode: 'AND' | 'OR',
+      siblings: NonNullable<FormField['dependencies']>
+    ): boolean => {
+      const pf = fById.get(fd.field_id);
+      if (!pf || !isChoiceValueValid(pf, fd.value)) return true;
+      if (badSet.has(pf.id)) return true;
+      if (mode === 'AND' && (pf.field_type_code === 'boolean' || pf.field_type_code === 'singlechoice')) {
+        const same = siblings.filter((s) => s.field_id === fd.field_id);
+        if (same.length > 1 && new Set(same.map((s) => String(s.value))).size > 1) return true;
+      }
+      return false;
+    };
+    for (let pass = 0; pass <= qFields.length; pass++) {
+      let changed = false;
+      for (const f of qFields) {
+        if (badSet.has(f.id)) continue;
+        const fdeps = f.dependencies ?? [];
+        if (fdeps.length === 0) continue;
+        const mode = f.dependency_mode ?? 'AND';
+        const badList = fdeps.map((fd) => isSingleFieldDepBad(fd, mode, fdeps));
+        const isBad = mode === 'OR' ? badList.every(Boolean) : badList.some(Boolean);
+        if (isBad) {
+          badSet.add(f.id);
+          changed = true;
+        }
+      }
+      if (!changed) break;
+    }
+    return badSet;
+  };
+
+  if (!form.sections.length) {
+    push('error', 'El formulario necesita al menos un componente.', 0, null, null);
+    return items;
+  }
+
   const labelOk = (s: string | undefined | null) => !!s && s.trim().length > 0 && s.length <= 255;
   for (const [ci, c] of form.sections.entries()) {
     const cn = `Componente ${ci + 1}`;
-    if (!labelOk(c.label)) return { message: `${cn}: el nombre es obligatorio (máx. 255 caracteres).`, c: ci, v: null, i: null };
+    if (!labelOk(c.label)) push('error', `${cn}: el nombre es obligatorio (máx. 255 caracteres).`, ci, null, null);
     const vars = getVariables(c);
-    if (!vars.length) return { message: `${cn}: agregue al menos una variable.`, c: ci, v: null, i: null };
+    if (!vars.length) push('error', `${cn}: agregue al menos una variable.`, ci, null, null);
     for (const [vi, v] of vars.entries()) {
       const vn = `${cn}, variable ${ci + 1}.${vi + 1}`;
-      if (!labelOk(v.label)) return { message: `${vn}: el nombre es obligatorio (máx. 255 caracteres).`, c: ci, v: vi, i: null };
+      if (!labelOk(v.label)) push('error', `${vn}: el nombre es obligatorio (máx. 255 caracteres).`, ci, vi, null);
       const inds = getIndicators(v);
-      if (!inds.length) return { message: `${vn}: agregue al menos un indicador.`, c: ci, v: vi, i: null };
+      if (!inds.length) push('error', `${vn}: agregue al menos un indicador.`, ci, vi, null);
       for (const [ii, ind] of inds.entries()) {
         const inn = `${vn}, indicador ${ci + 1}.${vi + 1}.${ii + 1}`;
-        const at = (message: string, questionId?: string): FormIssue => ({ message, c: ci, v: vi, i: ii, questionId });
-        if (!labelOk(ind.label)) return at(`${inn}: el nombre es obligatorio (máx. 255 caracteres).`);
+        const add = (sev: 'error' | 'warning', message: string, questionId?: string) =>
+          push(sev, message, ci, vi, ii, questionId);
+        if (!labelOk(ind.label)) add('error', `${inn}: el nombre es obligatorio (máx. 255 caracteres).`);
         const qs = ind.questions ?? [];
-        if (!qs.length) return at(`${inn}: agregue al menos una pregunta.`);
+        if (!qs.length) add('error', `${inn}: agregue al menos una pregunta.`);
         const nums = numberQuestions(qs);
         for (const q of qs) {
           const qn = `${inn}, pregunta ${nums[q.id]}`;
-          if (!labelOk(q.label)) return at(`${qn}: el enunciado es obligatorio (máx. 255 caracteres).`, q.id);
+          if (!labelOk(q.label)) add('error', `${qn}: el enunciado es obligatorio (máx. 255 caracteres).`, q.id);
           const w = Number(q.weight ?? 0);
           if (!Number.isFinite(w) || w < 0 || w > TARGET_WEIGHT)
-            return at(`${qn}: el peso debe estar entre 0 y ${TARGET_WEIGHT}.`, q.id);
-          if (cents(w) !== w * 100 && Math.abs(cents(w) - w * 100) > 1e-6)
-            return at(`${qn}: el peso admite máximo 2 decimales.`, q.id);
-          if ((q.grading_guide ?? '').length > 4096) return at(`${qn}: la guía de calificación es demasiado larga.`, q.id);
+            add('error', `${qn}: el peso debe estar entre 0 y ${TARGET_WEIGHT}.`, q.id);
+          else if (cents(w) !== w * 100 && Math.abs(cents(w) - w * 100) > 1e-6)
+            add('error', `${qn}: el peso admite máximo 2 decimales.`, q.id);
+          if ((q.grading_guide ?? '').length > 4096) add('error', `${qn}: la guía de calificación es demasiado larga.`, q.id);
+
           const kind = kindOf(q);
           const fields = questionFields(q);
           const deps = questionDeps(q);
@@ -487,39 +629,53 @@ export const findFormIssue = (form: IIPForm): FormIssue | null => {
           for (const dep of deps) {
             const parent = byId.get(dep.question_id);
             if (!parent || parent.id === q.id) {
-              return at(`${qn}: la pregunta origen de la dependencia no existe o es la misma pregunta.`, q.id);
+              add('error', `${qn}: la pregunta origen de la dependencia no existe o es la misma pregunta.`, q.id);
+              continue;
             }
             const pk = kindOf(parent);
             const pairKey = `${dep.question_id}::${String(dep.value)}`;
             if (seenDepPairs.has(pairKey)) {
-              return at(`${qn}: tiene reglas de dependencia duplicadas sobre la misma pregunta y valor.`, q.id);
+              add('error', `${qn}: tiene reglas de dependencia duplicadas sobre la misma pregunta y valor.`, q.id);
             }
             seenDepPairs.add(pairKey);
             if ((pk === 'boolean' || (pk === 'single_choice' && depMode === 'AND')) && seenBoolOrSingle.has(dep.question_id)) {
-              return at(`${qn}: no puede combinar múltiples condiciones sobre la misma pregunta (${pk === 'boolean' ? 'Sí/No' : 'selección única en modo AND'}).`, q.id);
+              add(
+                'error',
+                `${qn}: no puede combinar múltiples condiciones sobre la misma pregunta (${pk === 'boolean' ? 'Sí/No' : 'selección única en modo AND'}).`,
+                q.id
+              );
             }
             seenBoolOrSingle.add(dep.question_id);
           }
           if (deps.length > 0 && hasDepCycle(q)) {
-            return at(`${qn}: las dependencias de visibilidad forman un ciclo.`, q.id);
+            add('error', `${qn}: las dependencias de visibilidad forman un ciclo.`, q.id);
           }
+          if (q.is_required !== false && impossibleQuestions.has(q.id)) {
+            add('warning', `${qn}: es obligatoria pero su condición de visibilidad nunca se cumple.`, q.id);
+          }
+
           if (kind === 'loop') {
             const refs = questionLoopRefs(q);
             const seenRefs = new Set<string>();
             for (const ref of refs) {
               if (seenRefs.has(ref.source_question_id)) {
-                return at(`${qn}: no puede referenciar la misma pregunta bucle dos veces.`, q.id);
+                add('error', `${qn}: no puede referenciar la misma pregunta bucle dos veces.`, q.id);
               }
               seenRefs.add(ref.source_question_id);
               const src = byId.get(ref.source_question_id);
               if (!src || kindOf(src) !== 'loop' || src.id === q.id)
-                return at(`${qn}: la pregunta origen de las tarjetas no existe o no es una pregunta bucle.`, q.id);
+                add('error', `${qn}: la pregunta origen de las tarjetas no existe o no es una pregunta bucle.`, q.id);
             }
             if (refs.length > 0 && hasLoopCycle(q)) {
-              return at(`${qn}: las preguntas origen forman un ciclo.`, q.id);
+              add('error', `${qn}: las preguntas origen forman un ciclo.`, q.id);
             }
-            if (!fields.length) return at(`${qn}: agregue al menos un campo a la tarjeta.`, q.id);
+            if (!fields.length) add('error', `${qn}: agregue al menos un campo a la tarjeta.`, q.id);
+            else if (q.is_required !== false && fields.every((f, fi) => !f.is_required || isLoopShareInfoCompanion(fields, fi))) {
+              add('warning', `${qn}: el bucle es obligatorio pero no tiene ningún subcampo obligatorio.`, q.id);
+            }
           }
+
+          const badLocalSet = kind === 'loop' ? impossibleLocalFields(fields) : new Set<string>();
           for (const f of fields) {
             if (kind === 'loop' && (f.dependencies?.length ?? 0) > 0) {
               const fById = new Map(fields.map((x) => [x.id, x]));
@@ -529,16 +685,21 @@ export const findFormIssue = (form: IIPForm): FormIssue | null => {
               for (const fdep of f.dependencies ?? []) {
                 const pf = fById.get(fdep.field_id);
                 if (!pf || pf.id === f.id) {
-                  return at(`${qn}: el campo origen de la dependencia interna no existe en el bucle o es el mismo campo.`, q.id);
+                  add('error', `${qn}: el campo origen de la dependencia interna no existe en el bucle o es el mismo campo.`, q.id);
+                  continue;
                 }
                 const fk = pf.field_type_code;
                 const pKey = `${fdep.field_id}::${String(fdep.value)}`;
                 if (seenFPairs.has(pKey)) {
-                  return at(`${qn}: el campo «${f.label || f.code}» tiene reglas internas duplicadas.`, q.id);
+                  add('error', `${qn}: el campo «${f.label || f.code}» tiene reglas internas duplicadas.`, q.id);
                 }
                 seenFPairs.add(pKey);
                 if ((fk === 'boolean' || (fk === 'singlechoice' && fMode === 'AND')) && seenFSingle.has(fdep.field_id)) {
-                  return at(`${qn}: el campo «${f.label || f.code}» no puede combinar múltiples condiciones sobre el mismo campo del bucle.`, q.id);
+                  add(
+                    'error',
+                    `${qn}: el campo «${f.label || f.code}» no puede combinar múltiples condiciones sobre el mismo campo del bucle.`,
+                    q.id
+                  );
                 }
                 seenFSingle.add(fdep.field_id);
               }
@@ -557,45 +718,61 @@ export const findFormIssue = (form: IIPForm): FormIssue | null => {
                 return false;
               };
               if (hasFieldCycle(f.id)) {
-                return at(`${qn}: las dependencias internas del bucle forman un ciclo.`, q.id);
+                add('error', `${qn}: las dependencias internas del bucle forman un ciclo.`, q.id);
+              }
+              if (f.is_required && badLocalSet.has(f.id)) {
+                add('warning', `${qn}: el subcampo obligatorio «${f.label || f.code}» tiene una condición interna que nunca se cumple.`, q.id);
               }
             }
-            if (kind === 'loop' && !labelOk(f.label)) return at(`${qn}: todos los campos de la tarjeta necesitan nombre.`, q.id);
+            if (kind === 'loop' && !labelOk(f.label)) add('error', `${qn}: todos los campos de la tarjeta necesitan nombre.`, q.id);
             if (f.field_type_code === 'file') {
               if (!f.allowed_file_types?.length && !f.custom_file_extensions?.length) {
-                return at(`${qn}: seleccione o indique al menos una extensión de archivo permitida.`, q.id);
+                add('error', `${qn}: seleccione o indique al menos una extensión de archivo permitida.`, q.id);
               }
               for (const ext of f.custom_file_extensions ?? []) {
                 if (!/^\.[a-z0-9]{1,15}$/i.test(ext)) {
-                  return at(`${qn}: extensión no válida «${ext}». Use formato .xxx separado por comas (ej. .csv, .sav).`, q.id);
+                  add('error', `${qn}: extensión no válida «${ext}». Use formato .xxx separado por comas (ej. .csv, .sav).`, q.id);
                 }
               }
-              if (!f.max_file_size || f.max_file_size <= 0) return at(`${qn}: indique el tamaño máximo del archivo.`, q.id);
-              if (!f.max_files || f.max_files < 1) return at(`${qn}: indique la cantidad máxima de archivos (mínimo 1).`, q.id);
+              if (!f.max_file_size || f.max_file_size <= 0) add('error', `${qn}: indique el tamaño máximo del archivo.`, q.id);
+              if (!f.max_files || f.max_files < 1) add('error', `${qn}: indique la cantidad máxima de archivos (mínimo 1).`, q.id);
             }
             if (f.field_type_code === 'numeric') {
-              if (!f.unit?.trim()) return at(`${qn}: indique la unidad de la pregunta numérica.`, q.id);
+              if (!f.unit?.trim()) add('error', `${qn}: indique la unidad de la pregunta numérica.`, q.id);
               if (f.max_value != null && f.max_value < (f.min_value ?? 0))
-                return at(`${qn}: el máximo no puede ser menor que el mínimo.`, q.id);
+                add('error', `${qn}: el máximo no puede ser menor que el mínimo.`, q.id);
             }
             if (isChoiceType(f.field_type_code) && (f.choices?.length ?? 0) < 2)
-              return at(`${qn}: la selección necesita al menos 2 opciones.`, q.id);
-            if (isChoiceType(f.field_type_code) && f.choices!.some((c) => !labelOk(c.label)))
-              return at(`${qn}: todas las opciones necesitan texto.`, q.id);
+              add('error', `${qn}: la selección necesita al menos 2 opciones.`, q.id);
+            if (isChoiceType(f.field_type_code) && f.choices!.some((ch) => !labelOk(ch.label)))
+              add('error', `${qn}: todas las opciones necesitan texto.`, q.id);
           }
         }
       }
     }
   }
   const total = formWeight(form);
-  if (!weightIsComplete(total))
-    return {
-      message: `Los pesos de las preguntas suman ${formatWeight(total)} y deben sumar exactamente ${TARGET_WEIGHT}. Ajústelos o use «Escalar a 100» / «Repartir en partes iguales».`,
-      c: 0,
-      v: null,
-      i: null,
-    };
-  return null;
+  if (!weightIsComplete(total)) {
+    push(
+      'error',
+      `Los pesos de las preguntas suman ${formatWeight(total)} y deben sumar exactamente ${TARGET_WEIGHT}. Ajústelos o use «Escalar a 100» / «Repartir en partes iguales».`,
+      0,
+      null,
+      null
+    );
+  }
+  return items;
+};
+
+/**
+ * Validación previa al guardado. Devuelve el primer error bloqueante (con su ubicación) o null.
+ * Los pesos de todas las preguntas deben sumar exactamente 100.
+ */
+export const findFormIssue = (form: IIPForm): FormIssue | null => {
+  const firstError = analyzeFormConfig(form).find((item) => item.severity === 'error');
+  if (!firstError) return null;
+  const { message, c, v, i, questionId } = firstError;
+  return { message, c, v, i, questionId };
 };
 
 export const validateForm = (form: IIPForm): string | null => findFormIssue(form)?.message ?? null;

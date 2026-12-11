@@ -61,6 +61,8 @@ interface FormSubmissionContextType {
   lastDraftSavedAt: Date | null;
   /** Marca ISO de la última sincronización con el servidor (guardar borrador o cargar desde servidor). */
   localUpdatedAt: string | null;
+  /** Verdadero cuando el asistente corre en modo vista previa solo en memoria (HU-42b). */
+  isPreview: boolean;
 }
 
 const validateChoiceTextRequired = (f: FormField, rawVal: unknown): string | null => {
@@ -85,7 +87,10 @@ const validateChoiceTextRequired = (f: FormField, rawVal: unknown): string | nul
 
 const FormSubmissionContext = createContext<FormSubmissionContextType | undefined>(undefined);
 
-export const FormSubmissionProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+export const FormSubmissionProvider: React.FC<{ children: React.ReactNode; previewForm?: IIPForm }> = ({
+  children,
+  previewForm,
+}) => {
   const {
     activeForm: rawActiveForm,
     addSubmission,
@@ -95,6 +100,8 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode }> = (
     completeAssignmentSubmission,
   } = useApp();
   const { user } = useAuth();
+  const isPreview = Boolean(previewForm);
+  const sourceForm = previewForm ?? rawActiveForm;
   const [selectedComponentIds, setSelectedComponentIds] = useState<string[] | null>(null);
   const [isSavingDraft, setIsSavingDraft] = useState(false);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
@@ -106,8 +113,8 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode }> = (
   }, [localUpdatedAt]);
   // Cada Variable agrupa las preguntas de sus Indicadores; solo cuentan los componentes elegidos.
   const activeForm = useMemo(
-    () => flattenForEntity({ ...rawActiveForm, sections: selectedComponents(rawActiveForm, selectedComponentIds) }),
-    [rawActiveForm, selectedComponentIds]
+    () => flattenForEntity({ ...sourceForm, sections: selectedComponents(sourceForm, selectedComponentIds) }),
+    [sourceForm, selectedComponentIds]
   );
 
   const [activeSectionIndex, setActiveSectionIndex] = useState(0);
@@ -122,6 +129,31 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode }> = (
   const storageKey = `iip_draft_${user?.actor_id || user?.id || 'guest'}_${activeForm.id}`;
 
   useEffect(() => {
+    if (isPreview) {
+      // En modo prueba no toca localStorage; solo siembra tarjeta inicial vacía en bucles nuevos sin romper ediciones previas.
+      activeForm.sections.forEach((sec) => {
+        sec.questions?.forEach((q) => {
+          if (q.card_template.is_repeatable && questionLoopRefs(q).length === 0) {
+            setCardEntries((prev) => {
+              if (!prev[q.id] || prev[q.id].length === 0) {
+                return {
+                  ...prev,
+                  [q.id]: [
+                    {
+                      id: `card-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`,
+                      title: 'Proyecto de Innovación #1',
+                      answers: {},
+                    },
+                  ],
+                };
+              }
+              return prev;
+            });
+          }
+        });
+      });
+      return;
+    }
     const saved = localStorage.getItem(storageKey);
     if (saved) {
       try {
@@ -174,7 +206,7 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode }> = (
         });
       });
     }
-  }, [storageKey, activeForm.id]);
+  }, [storageKey, activeForm.id, isPreview]);
 
   // Auto-sincroniza tarjetas en bucles vinculados (HU-01 unión de N bucles + filtro HU-09).
   useEffect(() => {
@@ -236,13 +268,14 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode }> = (
 
   // Autosave draft (localUpdatedAt solo cambia al sincronizar con el servidor, no en cada tecla)
   useEffect(() => {
+    if (isPreview) return;
     if (Object.keys(answers).length > 0 || Object.keys(cardEntries).length > 0) {
       localStorage.setItem(
         storageKey,
         JSON.stringify({ answers, cardEntries, updatedAt: localUpdatedAt, dirty: hasUnsavedChanges })
       );
     }
-  }, [answers, cardEntries, hasUnsavedChanges, localUpdatedAt, storageKey]);
+  }, [answers, cardEntries, hasUnsavedChanges, isPreview, localUpdatedAt, storageKey]);
 
   const activeSection = useMemo(() => {
     return activeForm.sections[activeSectionIndex] || activeForm.sections[0] || null;
@@ -626,6 +659,28 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode }> = (
     try {
       const payload = compileSubmissionPayload();
 
+      if (isPreview) {
+        const simulated: EntitySubmission = {
+          id: 'preview-sim',
+          form_id: activeForm.id,
+          form_code: activeForm.code,
+          form_title: activeForm.label,
+          actor_id: user?.actor_id || 'preview-actor',
+          actor_label: 'Entidad de prueba (Vista previa)',
+          actor_segment_label: 'Vista previa',
+          submitted_at: new Date().toISOString(),
+          status: 'submitted',
+          completion_percentage: 100,
+          payload,
+          raw_answers: { ...answers },
+          card_entries: { ...cardEntries },
+        };
+        setLastSubmittedId(simulated.id);
+        setSubmitSuccess(true);
+        setHasUnsavedChanges(false);
+        return simulated;
+      }
+
       // Dispatch to the core service
       const saved = await coreService.submitForm(activeForm.id, payload);
 
@@ -673,6 +728,11 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode }> = (
   const saveDraft = async (): Promise<string> => {
     setIsSavingDraft(true);
     try {
+      if (isPreview) {
+        setLocalUpdatedAt(new Date().toISOString());
+        setHasUnsavedChanges(false);
+        return 'preview-draft';
+      }
       const saved = await coreService.submitForm(activeForm.id, compileSubmissionPayload(), true);
       setLocalUpdatedAt(new Date().toISOString());
       setHasUnsavedChanges(false);
@@ -700,10 +760,10 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode }> = (
     setErrors({});
     setSubmitSuccess(false);
     setLastSubmittedId(null);
-      setActiveSectionIndex(0);
-      setLocalUpdatedAt(null);
-      setHasUnsavedChanges(false);
-      localStorage.removeItem(storageKey);
+    setActiveSectionIndex(0);
+    setLocalUpdatedAt(null);
+    setHasUnsavedChanges(false);
+    if (!isPreview) localStorage.removeItem(storageKey);
   };
 
   const loadSubmissionForReview = (sub: EntitySubmission) => {
@@ -750,6 +810,7 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode }> = (
         hasUnsavedChanges,
         lastDraftSavedAt,
         localUpdatedAt,
+        isPreview,
       }}
     >
       {children}
