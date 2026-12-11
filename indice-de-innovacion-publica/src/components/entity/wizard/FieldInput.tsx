@@ -119,7 +119,10 @@ const FileControl: React.FC<{
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
-  const formats = useMemo(() => types.map((t) => t.extension).join(', '), [types]);
+  const formats = useMemo(
+    () => types.map((t) => t.extension.replace(/^\./, '').toUpperCase()).join(', '),
+    [types]
+  );
 
   const accept = useMemo<Accept | undefined>(() => {
     if (!types.length) return undefined;
@@ -316,6 +319,7 @@ const FileControl: React.FC<{
           type="button"
           onClick={open}
           disabled={busy}
+          aria-describedby={`${domId}-hint`}
           className={`iip-focus flex w-full flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed px-4 py-4 text-[15px] font-semibold text-iip-navy-700 transition-colors ${
             isDragActive
               ? 'border-iip-navy-700 bg-iip-sky'
@@ -360,10 +364,15 @@ const FileControl: React.FC<{
         </div>
       )}
 
-      <p className="text-xs text-iip-muted">
-        {formats ? `Formatos: ${formats}. ` : ''}
-        {field.max_file_size ? `Tamaño máximo: ${formatBytes(field.max_file_size)}. ` : ''}
-        {maxFiles > 1 ? `Hasta ${maxFiles} archivos. ` : ''}
+      <p id={`${domId}-hint`} className="text-xs text-iip-muted">
+        {[
+          formats ? `Formatos: ${formats}` : '',
+          field.max_file_size ? `Máx. ${formatBytes(field.max_file_size)}` : '',
+          maxFiles > 1 ? `Hasta ${maxFiles} archivos` : '',
+        ]
+          .filter(Boolean)
+          .join(' · ')}
+        {(formats || field.max_file_size || maxFiles > 1) ? '. ' : ''}
         Recuerda hacer clic en «Guardar borrador» para conservar este soporte en el servidor.
       </p>
       {localError && (
@@ -383,6 +392,7 @@ export const FieldInput: React.FC<FieldInputProps> = ({ field, value, onChange, 
     'aria-required': field.is_required || undefined,
     'aria-invalid': hasError || undefined,
     'aria-describedby': hasError ? errId : undefined,
+    ...(hideLabel && field.label ? { 'aria-label': field.label } : {}),
   };
   const borderCls = hasError ? 'border-rose-400 bg-rose-50/50' : 'border-iip-line';
   const type = field.field_type_code;
@@ -425,6 +435,7 @@ export const FieldInput: React.FC<FieldInputProps> = ({ field, value, onChange, 
                   <input
                     type="text"
                     value={otherText}
+                    aria-label={c.text_input.placeholder || `Especifique para ${c.label}`}
                     maxLength={c.text_input.max_length ?? undefined}
                     placeholder={c.text_input.placeholder || 'Especifique…'}
                     onChange={(e) => onChange({ choice_id: c.id, other_text: e.target.value })}
@@ -481,6 +492,7 @@ export const FieldInput: React.FC<FieldInputProps> = ({ field, value, onChange, 
                   <input
                     type="text"
                     value={otherTexts[c.id] ?? ''}
+                    aria-label={c.text_input.placeholder || `Especifique para ${c.label}`}
                     maxLength={c.text_input.max_length ?? undefined}
                     placeholder={c.text_input.placeholder || 'Especifique…'}
                     onChange={(e) => emitMulti(selected, { ...otherTexts, [c.id]: e.target.value })}

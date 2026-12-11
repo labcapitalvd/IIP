@@ -163,7 +163,17 @@ export const GuidedDiagnostic: React.FC<Props> = ({ assignment, onExit, onSelect
     const errs = validateIndicator(current.indicator, state, allQuestions(ctx.activeForm));
     ctx.setFormErrors(errs);
     if (Object.keys(errs).length) {
-      requestAnimationFrame(() => (document.querySelector('[aria-invalid="true"]') as HTMLElement | null)?.focus?.() ?? undefined);
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          const invalid = document.querySelector<HTMLElement>('[aria-invalid="true"]');
+          if (invalid) {
+            invalid.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            invalid.focus({ preventScroll: true });
+          } else {
+            document.querySelector<HTMLElement>('[role="alert"] a')?.focus();
+          }
+        })
+      );
       return;
     }
     if (safeIndex >= refs.length - 1) {
@@ -193,9 +203,6 @@ export const GuidedDiagnostic: React.FC<Props> = ({ assignment, onExit, onSelect
     window.scrollTo({ top: 0 });
   };
 
-  const canGo = (s: WizardStage) => stage !== 'done' && (s === 'info' || s === 'components' || (hasSelection && (s === 'fill' || s === 'review')));
-  const onStepperGo = (s: WizardStage) => (s === 'fill' ? go(safeIndex) : setStage(s));
-
   // ---- Estados de carga / error ----
   if (!ready || !synced) {
     if (!ready && !isLoadingData)
@@ -219,7 +226,7 @@ export const GuidedDiagnostic: React.FC<Props> = ({ assignment, onExit, onSelect
   return (
     <div className="flex min-h-screen flex-col bg-iip-bg font-sans text-iip-ink">
       <WizardHeader onExit={onExit} dueDate={assignment.due_date} status={effectiveStage === 'done' ? 'submitted' : assignment.status} />
-      <Stepper current={effectiveStage} canGo={canGo} onGo={onStepperGo} />
+      <Stepper current={effectiveStage} />
 
       <main className="mx-auto w-full max-w-[1500px] flex-1 px-4 py-4 sm:px-6">
         {restoring && (

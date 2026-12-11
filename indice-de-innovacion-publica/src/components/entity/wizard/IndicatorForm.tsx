@@ -76,6 +76,12 @@ export const IndicatorForm: React.FC<{ indicator: FormSection }> = ({ indicator 
     depQuestionIds: string[];
     nextVal: any;
   } | null>(null);
+  const [confirmDeleteCard, setConfirmDeleteCard] = useState<{
+    questionId: string;
+    entryId: string;
+    title: string;
+    dependents: number;
+  } | null>(null);
 
   // Acordeones: se permiten varios abiertos a la vez. El contenido permanece montado (solo oculto)
   // y las respuestas viven en el contexto, por lo que nada se pierde al contraer/expandir.
@@ -104,7 +110,15 @@ export const IndicatorForm: React.FC<{ indicator: FormSection }> = ({ indicator 
 
   const removeCard = (q: FormQuestion, entry: CardEntry) => {
     const n = countDependentCards(entry.id);
-    if (n > 0 && !confirm(`Al eliminar «${entry.title || 'esta ficha'}» también se eliminarán ${n} ficha(s) de otras preguntas que se refieren a ella. ¿Continuar?`)) return;
+    if (n > 0) {
+      setConfirmDeleteCard({
+        questionId: q.id,
+        entryId: entry.id,
+        title: entry.title || 'esta ficha',
+        dependents: n,
+      });
+      return;
+    }
     removeCardEntry(q.id, entry.id);
   };
 
@@ -172,6 +186,44 @@ export const IndicatorForm: React.FC<{ indicator: FormSection }> = ({ indicator 
 
   return (
     <div className="space-y-8">
+      {confirmDeleteCard && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="del-card-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-iip-ink/60 p-4"
+          onKeyDown={(e) => e.key === 'Escape' && setConfirmDeleteCard(null)}
+        >
+          <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-4">
+            <h4 id="del-card-title" className="text-base font-extrabold text-iip-ink">
+              ¿Eliminar «{confirmDeleteCard.title}»?
+            </h4>
+            <p className="text-sm text-iip-muted">
+              Al eliminar esta ficha también se eliminarán {confirmDeleteCard.dependents} ficha(s) de otras preguntas que se refieren a ella.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                autoFocus
+                onClick={() => setConfirmDeleteCard(null)}
+                className="iip-focus rounded-xl border border-iip-line px-4 py-2 text-sm font-bold text-iip-ink hover:bg-iip-bg"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  removeCardEntry(confirmDeleteCard.questionId, confirmDeleteCard.entryId);
+                  setConfirmDeleteCard(null);
+                }}
+                className="iip-focus rounded-xl bg-rose-600 px-4 py-2 text-sm font-bold text-white hover:bg-rose-700"
+              >
+                Eliminar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {errorList.length > 0 && <ErrorSummary errors={errorList} onReveal={(ids) => setOpenIds((prev) => new Set([...prev, ...ids]))} entries={cardEntries} />}
       {questions.map((q) => {
         const num = numbering[q.id];
