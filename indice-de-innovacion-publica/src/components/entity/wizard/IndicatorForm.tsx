@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, ChevronDown, Plus, Trash2 } from 'lucide-react';
 import { useFormSubmission } from '../../../context/FormSubmissionContext';
 import { FormQuestion, FormSection } from '../../../types';
-import { allQuestions, kindOf, numberQuestions, questionDeps, questionLoopRefs, unpackMultiChoice } from '../../../utils/formTree';
+import { allQuestions, isLoopShareInfoPair, kindOf, numberQuestions, questionDeps, questionLoopRefs, unpackMultiChoice } from '../../../utils/formTree';
 import { activeQuestionFields, activeQuestions, isFilled, visibleFields, visibleLoopFields } from '../../../utils/guidedForm';
 import { FieldInput } from './FieldInput';
 
@@ -157,18 +157,54 @@ export const IndicatorForm: React.FC<{ indicator: FormSection }> = ({ indicator 
           )}
         </div>
         <div id={panelId} role="region" hidden={!open} className="grid gap-4 border-t border-iip-line p-4 md:grid-cols-2">
-          {visibleLoopFields(q, entry.answers).map((f) => (
-            <div key={f.id} className={f.field_type_code === 'text' ? 'md:col-span-2' : ''}>
-              <FieldInput
-                field={f}
-                domId={`${entry.id}_${f.id}`}
-                value={entry.answers[f.id]}
-                error={errors[`${entry.id}_${f.id}`]}
-                loopName={entry.title?.trim() || fallback}
-                onChange={(v) => setCardEntryFieldValue(q.id, entry.id, f.id, v)}
-              />
-            </div>
-          ))}
+          {(() => {
+            const allCardFields = visibleFields(q);
+            const visFields = visibleLoopFields(q, entry.answers);
+            const nodes: React.ReactNode[] = [];
+            for (let idx = 0; idx < visFields.length; idx += 1) {
+              const f = visFields[idx];
+              if (isLoopShareInfoPair(visFields, idx)) {
+                const companion = visFields[idx + 1];
+                nodes.push(
+                  <div key={f.id} className="md:col-span-2 space-y-3">
+                    <FieldInput
+                      field={f}
+                      domId={`${entry.id}_${f.id}`}
+                      value={entry.answers[f.id]}
+                      error={errors[`${entry.id}_${f.id}`]}
+                      loopName={entry.title?.trim() || fallback}
+                      onChange={(v) => setCardEntryFieldValue(q.id, entry.id, f.id, v)}
+                    />
+                    <FieldInput
+                      field={companion}
+                      domId={`${entry.id}_${companion.id}`}
+                      value={entry.answers[companion.id]}
+                      error={errors[`${entry.id}_${companion.id}`]}
+                      loopName={entry.title?.trim() || fallback}
+                      onChange={(v) => setCardEntryFieldValue(q.id, entry.id, companion.id, v)}
+                    />
+                  </div>
+                );
+                idx += 1;
+              } else {
+                const rawIdx = allCardFields.findIndex((af) => af.id === f.id);
+                const isCollapsedShareInfo = rawIdx >= 0 && isLoopShareInfoPair(allCardFields, rawIdx);
+                nodes.push(
+                  <div key={f.id} className={f.field_type_code === 'text' || isCollapsedShareInfo ? 'md:col-span-2' : ''}>
+                    <FieldInput
+                      field={f}
+                      domId={`${entry.id}_${f.id}`}
+                      value={entry.answers[f.id]}
+                      error={errors[`${entry.id}_${f.id}`]}
+                      loopName={entry.title?.trim() || fallback}
+                      onChange={(v) => setCardEntryFieldValue(q.id, entry.id, f.id, v)}
+                    />
+                  </div>
+                );
+              }
+            }
+            return nodes;
+          })()}
         </div>
       </li>
     );

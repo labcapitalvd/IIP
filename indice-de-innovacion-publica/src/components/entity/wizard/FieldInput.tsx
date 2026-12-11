@@ -4,6 +4,7 @@ import { AlertCircle, Loader2, Paperclip, UploadCloud, X } from 'lucide-react';
 import { FileTypeInfo, FormField } from '../../../types';
 import { coreService } from '../../../services/coreService';
 import { computeFileSha256 } from '../../../services/driveUpload';
+import { useFormSubmission } from '../../../context/FormSubmissionContext';
 import { unpackMultiChoice, unpackSingleChoice } from '../../../utils/formTree';
 import { FileAccessActions } from '../../common/FileAccessActions';
 
@@ -85,6 +86,7 @@ const FileControl: React.FC<{
   a11y: Record<string, unknown>;
   loopName?: string;
 }> = ({ field, domId, value, onChange, borderCls, a11y, loopName }) => {
+  const { isPreview } = useFormSubmission();
   const abortRef = useRef<AbortController | null>(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -181,6 +183,18 @@ const FileControl: React.FC<{
         let current = [...filesRef.current];
         for (const { file, hash } of prepared) {
           setProgress(0);
+          if (isPreview) {
+            const ref: UploadedFileRef = {
+              id: `preview-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              filename: file.name,
+              size: file.size,
+              filehash: hash ?? undefined,
+            };
+            current = maxFiles === 1 ? [ref] : [...current, ref];
+            filesRef.current = current;
+            onChange(maxFiles === 1 ? current[0] : current);
+            continue;
+          }
           const up = await coreService.uploadSupportFile(field.id, file, {
             onProgress: setProgress,
             signal: controller.signal,
@@ -211,7 +225,7 @@ const FileControl: React.FC<{
         setProgress(0);
       }
     },
-    [field.id, field.max_file_size, loopName, maxFiles, onChange]
+    [field.id, field.max_file_size, isPreview, loopName, maxFiles, onChange]
   );
 
   const onDrop = useCallback(
@@ -285,11 +299,17 @@ const FileControl: React.FC<{
               <span className="min-w-0 flex-1 truncate text-[15px] font-semibold text-iip-ink">
                 {item.filename}
               </span>
-              <FileAccessActions
-                fileId={item.id}
-                filename={item.filename}
-                onError={(msg) => setLocalError(msg || null)}
-              />
+              {item.id.startsWith('preview-') ? (
+                <span className="rounded-md bg-amber-50 border border-amber-200 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                  Simulado (modo prueba)
+                </span>
+              ) : (
+                <FileAccessActions
+                  fileId={item.id}
+                  filename={item.filename}
+                  onError={(msg) => setLocalError(msg || null)}
+                />
+              )}
               {maxFiles === 1 && (
                 <button
                   type="button"
@@ -373,7 +393,9 @@ const FileControl: React.FC<{
           .filter(Boolean)
           .join(' · ')}
         {(formats || field.max_file_size || maxFiles > 1) ? '. ' : ''}
-        Recuerda hacer clic en «Guardar borrador» para conservar este soporte en el servidor.
+        {isPreview
+          ? 'Modo de prueba: este archivo es solo de simulación y no se sube al servidor.'
+          : 'Recuerda hacer clic en «Guardar borrador» para conservar este soporte en el servidor.'}
       </p>
       {localError && (
         <p role="alert" className="flex items-center gap-1.5 text-sm font-semibold text-rose-700">

@@ -28,8 +28,9 @@ import {
   Loader2,
 } from 'lucide-react';
 import { IIPForm } from '../../types';
-import { FormBuilderModal } from './FormBuilderModal';
+import { useFormsCatalogSync } from '../../hooks/useFormEditorSync';
 import { coreService } from '../../services/coreService';
+import { FORM_NEW_ROUTE, formEditRoute } from '../../utils/router';
 import { FormTreeView } from './FormTreeView';
 import {
   countIndicators,
@@ -52,7 +53,12 @@ export const FormsManager: React.FC<FormsManagerProps> = ({ onGoToAssign }) => {
     saveFormDefinition,
     deleteForm,
     duplicateForm,
+    refreshData,
   } = useApp();
+
+  useFormsCatalogSync(() => {
+    void refreshData();
+  });
 
   const [activeTab, setActiveTab] = useState<'visual' | 'json'>('visual');
   // El esquema JSON no se expone para la vigencia 2026.
@@ -66,10 +72,6 @@ export const FormsManager: React.FC<FormsManagerProps> = ({ onGoToAssign }) => {
   const [isCheckingEdit, setIsCheckingEdit] = useState(false);
   const [isPosting, setIsPosting] = useState(false);
   const [postResult, setPostResult] = useState<{ success: boolean; message: string } | null>(null);
-
-  // Form Builder Modal State
-  const [showBuilderModal, setShowBuilderModal] = useState(false);
-  const [editingForm, setEditingForm] = useState<IIPForm | null>(null);
 
   const toggleSection = (id: string) => {
     setExpandedSections((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -111,15 +113,13 @@ export const FormsManager: React.FC<FormsManagerProps> = ({ onGoToAssign }) => {
     }
   };
 
-  const handleOpenCreateModal = () => {
-    setEditingForm(null);
-    setShowBuilderModal(true);
+  const openInEditorTab = (url: string) => {
+    window.open(url, '_blank', 'noopener,noreferrer');
   };
 
   const handleOpenEditModal = async (form: IIPForm) => {
     if (isCheckingEdit) return;
-    // Un formulario con respuestas no se puede alterar: se avisa y no se abre el editor.
-    let toEdit = form;
+    let targetId = form.id;
     if (form.is_synced_to_backend) {
       setIsCheckingEdit(true);
       try {
@@ -135,8 +135,7 @@ export const FormsManager: React.FC<FormsManagerProps> = ({ onGoToAssign }) => {
           );
           return;
         }
-        // Se edita la última versión del servidor (pudo cambiar desde otro equipo).
-        if (status) toEdit = await coreService.getForm(status.id);
+        if (status?.id) targetId = status.id;
       } catch (err: any) {
         alert(err?.message || 'No se pudo verificar si el formulario tiene respuestas.');
         return;
@@ -144,14 +143,7 @@ export const FormsManager: React.FC<FormsManagerProps> = ({ onGoToAssign }) => {
         setIsCheckingEdit(false);
       }
     }
-    setEditingForm(toEdit);
-    setShowBuilderModal(true);
-  };
-
-  const handleSaveFormFromBuilder = async (form: IIPForm): Promise<IIPForm> => {
-    const saved = await saveFormDefinition(form);
-    setActiveFormById(saved.id);
-    return saved;
+    openInEditorTab(formEditRoute(targetId));
   };
 
   const handleDeleteForm = async (form: IIPForm) => {
@@ -205,13 +197,15 @@ export const FormsManager: React.FC<FormsManagerProps> = ({ onGoToAssign }) => {
         </div>
 
         <div className="flex items-center gap-2">
-          <button
-            onClick={handleOpenCreateModal}
+          <a
+            href={FORM_NEW_ROUTE}
+            target="_blank"
+            rel="noopener noreferrer"
             className="px-4 py-2.5 bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs rounded-xl shadow-md transition-all flex items-center gap-2"
           >
             <Plus className="w-4 h-4" />
             <span>Crear Nuevo Formulario</span>
-          </button>
+          </a>
 
           <button
             onClick={handlePostToBackend}
@@ -271,8 +265,8 @@ export const FormsManager: React.FC<FormsManagerProps> = ({ onGoToAssign }) => {
                 }`}
               >
                 <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[10px] font-mono font-bold px-2 py-0.5 bg-slate-900 text-amber-400 rounded">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <span className="text-[10px] font-mono font-bold px-2 py-0.5 bg-slate-900 text-amber-400 rounded break-all">
                       {form.code}
                     </span>
                     <div className="flex items-center gap-1.5">
@@ -496,15 +490,6 @@ export const FormsManager: React.FC<FormsManagerProps> = ({ onGoToAssign }) => {
           )}
         </div>
       </div>
-
-      {/* Modal for Building / Editing Forms */}
-      <FormBuilderModal
-        key={editingForm ? `edit-${editingForm.id}-${editingForm.version}` : 'new-form'}
-        isOpen={showBuilderModal}
-        onClose={() => setShowBuilderModal(false)}
-        onSave={handleSaveFormFromBuilder}
-        initialForm={editingForm}
-      />
     </div>
   );
 };

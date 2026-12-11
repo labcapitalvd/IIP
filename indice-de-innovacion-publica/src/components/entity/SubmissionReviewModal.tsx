@@ -4,17 +4,20 @@ import { useFormSubmission } from '../../context/FormSubmissionContext';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { buildIndicatorRefs, indicatorProgress } from '../../utils/guidedForm';
+import { IIPForm } from '../../types';
 
 interface SubmissionReviewModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: () => void;
+  previewForm?: IIPForm;
 }
 
 /** Confirmación del envío oficial: resumen por componente y acción de enviar. */
-export const SubmissionReviewModal: React.FC<SubmissionReviewModalProps> = ({ isOpen, onClose, onSuccess }) => {
-  const { answers, cardEntries, selectedComponentIds, submitForm, isSubmitting } = useFormSubmission();
+export const SubmissionReviewModal: React.FC<SubmissionReviewModalProps> = ({ isOpen, onClose, onSuccess, previewForm }) => {
+  const { answers, cardEntries, selectedComponentIds, submitForm, isSubmitting, isPreview } = useFormSubmission();
   const { activeForm } = useApp();
+  const form = previewForm ?? activeForm;
   const { user } = useAuth();
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -30,7 +33,7 @@ export const SubmissionReviewModal: React.FC<SubmissionReviewModalProps> = ({ is
 
   if (!isOpen) return null;
 
-  const refs = buildIndicatorRefs(activeForm, selectedComponentIds);
+  const refs = buildIndicatorRefs(form, selectedComponentIds);
   const state = { answers, cardEntries };
   const allQs = refs.flatMap((r) => r.indicator.questions ?? []);
   const components = refs.filter((r, i, a) => a.findIndex((x) => x.component.id === r.component.id) === i).map((r) => r.component);
@@ -75,8 +78,10 @@ export const SubmissionReviewModal: React.FC<SubmissionReviewModalProps> = ({ is
           <div className="flex items-center gap-3 rounded-2xl bg-iip-bg p-4">
             <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-iip-navy text-white"><Building2 className="h-5 w-5" aria-hidden="true" /></span>
             <div className="min-w-0">
-              <p className="truncate font-extrabold text-iip-ink">{user?.actor_label || 'Entidad pública'}</p>
-              <p className="truncate text-sm text-iip-muted">{activeForm.label}</p>
+              <p className="truncate font-extrabold text-iip-ink">
+                {isPreview ? 'Entidad de prueba (Vista previa)' : (user?.actor_label || 'Entidad pública')}
+              </p>
+              <p className="truncate text-sm text-iip-muted">{form.label}</p>
             </div>
           </div>
 
@@ -96,7 +101,9 @@ export const SubmissionReviewModal: React.FC<SubmissionReviewModalProps> = ({ is
 
           <p className="flex items-start gap-2 rounded-2xl bg-iip-yellow-50 p-4 text-sm leading-relaxed text-iip-ink">
             <Info className="mt-0.5 h-4 w-4 shrink-0 text-iip-yellow-600" aria-hidden="true" />
-            Una vez enviado, las modificaciones estarán sujetas a los procedimientos y autorizaciones definidos por los administradores. Al finalizar podrá consultar todas sus respuestas y exportarlas en PDF.
+            {isPreview
+              ? 'Modo prueba: este envío es simulado y no se guardará ni radicará en el servidor. Al finalizar podrá revisar el reporte completo de respuestas.'
+              : 'Una vez enviado, las modificaciones estarán sujetas a los procedimientos y autorizaciones definidos por los administradores. Al finalizar podrá consultar todas sus respuestas y exportarlas en PDF.'}
           </p>
 
           {errorMsg && (
@@ -113,7 +120,7 @@ export const SubmissionReviewModal: React.FC<SubmissionReviewModalProps> = ({ is
           </button>
           <button type="button" onClick={confirm} disabled={isSubmitting} className="iip-focus flex items-center gap-2 rounded-xl bg-iip-yellow px-6 py-3 text-[15px] font-extrabold text-iip-ink shadow-sm hover:bg-iip-yellow-600 disabled:opacity-60">
             {isSubmitting ? <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" /> : <Send className="h-5 w-5" aria-hidden="true" />}
-            {isSubmitting ? 'Enviando…' : 'Confirmar y enviar'}
+            {isSubmitting ? 'Enviando…' : isPreview ? 'Simular envío' : 'Confirmar y enviar'}
           </button>
         </div>
       </div>
