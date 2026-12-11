@@ -4,6 +4,7 @@ import { useAuth } from '../../../context/AuthContext';
 import { EntityAssignment, IIPForm } from '../../../types';
 import { countIndicators, countVariables } from '../../../utils/formTree';
 import { formatDate } from '../EntityFormsView';
+import { DueDateBadge } from '../../common/DueDateBadge';
 import { TermsAndConditions } from './TermsAndConditions';
 
 const Item: React.FC<{ icon: React.ElementType; label: string; children: React.ReactNode }> = ({ icon: Icon, label, children }) => (
@@ -27,7 +28,12 @@ export const GeneralInfoStep: React.FC<{ assignment: EntityAssignment; form: IIP
       <dl className="mt-6 grid gap-3 sm:grid-cols-2">
         <Item icon={Building2} label="Entidad">{assignment.actor_label || user?.actor_label || '—'}</Item>
         <Item icon={FileText} label="Formulario">{form.code}{form.year ? ` · ${form.year}` : ''}</Item>
-        <Item icon={CalendarClock} label="Fecha límite">{formatDate(assignment.due_date)}</Item>
+        <Item icon={CalendarClock} label="Fecha límite">
+          <span className="inline-flex flex-wrap items-center gap-2">
+            <span>{formatDate(assignment.due_date)}</span>
+            <DueDateBadge dueDate={assignment.due_date} status={assignment.status} />
+          </span>
+        </Item>
         <Item icon={FileText} label="Estructura">{form.sections.length} componente(s) · {countVariables(form)} variable(s) · {countIndicators(form)} indicador(es)</Item>
         {assignment.notes && <div className="sm:col-span-2"><Item icon={StickyNote} label="Nota del administrador">{assignment.notes}</Item></div>}
       </dl>
