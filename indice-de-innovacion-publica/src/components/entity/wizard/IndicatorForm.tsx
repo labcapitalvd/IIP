@@ -248,7 +248,7 @@ export const IndicatorForm: React.FC<{ indicator: FormSection }> = ({ indicator 
         const single = fields.length === 1;
         const share = kindOf(q) === 'share_info';
         return (
-          <section key={q.id} className="space-y-3" aria-label={q.label}>
+          <section key={q.id} id={`${q.id}-wrap`} className="scroll-mt-24 space-y-3" aria-label={q.label}>
             {statement}
             <div className="space-y-4">
               {fields.map((f, fi) => (
