@@ -1751,13 +1751,35 @@ const QuestionEditor: React.FC<{
                     />
                   </div>
                 ))}
-                <button
-                  type="button"
-                  onClick={() => setFields([...fields, newField(fields.length + 1, 'text')])}
-                  className="text-[11px] font-semibold text-amber-700 hover:text-amber-900 flex items-center gap-1"
-                >
-                  <Plus className="w-3 h-3" /> Agregar campo a la tarjeta
-                </button>
+                <div className="flex flex-wrap items-center gap-4">
+                  <button
+                    type="button"
+                    onClick={() => setFields([...fields, newField(fields.length + 1, 'text')])}
+                    className="text-[11px] font-semibold text-amber-700 hover:text-amber-900 flex items-center gap-1"
+                  >
+                    <Plus className="w-3 h-3" /> Agregar campo a la tarjeta
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const boolField: FormField = {
+                        ...newField(fields.length + 1, 'boolean', ''),
+                        label: '¿Desea brindar información?',
+                        is_required: true,
+                      };
+                      const fileField: FormField = {
+                        ...newField(fields.length + 2, 'file', 'Soporte'),
+                        is_required: true,
+                        dependency_mode: 'AND',
+                        dependencies: [{ field_id: boolField.id, operator_code: 'eq', value: true }],
+                      };
+                      setFields([...fields, boolField, fileField]);
+                    }}
+                    className="text-[11px] font-semibold text-sky-700 hover:text-sky-900 flex items-center gap-1"
+                  >
+                    <Plus className="w-3 h-3" /> Agregar «Brindar información»
+                  </button>
+                </div>
               </div>
             </div>
           )}
