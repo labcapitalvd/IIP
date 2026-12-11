@@ -124,7 +124,7 @@ export const GuidedDiagnostic: React.FC<Props> = ({ assignment, onExit, onSelect
    * o incumple las reglas, en vez de esperar a «Siguiente».
    */
   const go = useCallback(
-    (i: number, showErrors = false) => {
+    (i: number, showErrors = false, questionId?: string) => {
       const next = Math.max(0, Math.min(i, refs.length - 1));
       setIndex(next);
       const errs = showErrors && refs[next] ? validateIndicator(refs[next].indicator, state, allQuestions(ctx.activeForm)) : {};
@@ -135,8 +135,24 @@ export const GuidedDiagnostic: React.FC<Props> = ({ assignment, onExit, onSelect
       } catch {
         /* sin almacenamiento local: solo no se recuerda la posición */
       }
-      window.scrollTo({ top: 0 });
-      requestAnimationFrame(() => headingRef.current?.focus());
+      if (questionId) {
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => {
+            const el = document.getElementById(`${questionId}-wrap`);
+            if (el) {
+              el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              const input = el.querySelector<HTMLElement>('input:not([type="hidden"]), textarea, select, button');
+              input?.focus({ preventScroll: true });
+            } else {
+              window.scrollTo({ top: 0 });
+              headingRef.current?.focus();
+            }
+          })
+        );
+      } else {
+        window.scrollTo({ top: 0 });
+        requestAnimationFrame(() => headingRef.current?.focus());
+      }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [refs, state, assignment.id]
@@ -246,7 +262,7 @@ export const GuidedDiagnostic: React.FC<Props> = ({ assignment, onExit, onSelect
           ))}
 
         {effectiveStage === 'review' && (
-          <ReviewStep refs={refs} state={state} componentNumber={componentNumber} onEdit={(i) => go(i, true)} onBack={() => go(safeIndex)} onSubmit={() => setShowReviewModal(true)} />
+          <ReviewStep refs={refs} state={state} allFormQuestions={allQuestions(ctx.activeForm)} componentNumber={componentNumber} onEdit={(i, qId) => go(i, true, qId)} onBack={() => go(safeIndex)} onSubmit={() => setShowReviewModal(true)} />
         )}
 
         {effectiveStage === 'done' && (
