@@ -101,6 +101,61 @@ export const buildIndicatorRefs = (form: IIPForm, selectedIds: string[] | null):
 /** Campos visibles/contables de una pregunta (incluidos los campos `file`). */
 export const visibleFields = (q: FormQuestion): FormField[] => questionFields(q);
 
+const evalFieldCondition = (
+  parentField: FormField,
+  raw: any,
+  operatorCode: string | undefined,
+  expectedValue: boolean | string | string[]
+): boolean => {
+  if (parentField.field_type_code === 'boolean') {
+    return raw === expectedValue;
+  }
+  if (parentField.field_type_code === 'singlechoice') {
+    const { choiceId } = unpackSingleChoice(raw);
+    if (!choiceId) return false;
+    const ch = parentField.choices?.find((c) => c.id === choiceId || c.code === choiceId);
+    const expected = String(expectedValue);
+    return ch ? ch.code === expected || ch.id === expected : choiceId === expected;
+  }
+  if (parentField.field_type_code === 'multichoice') {
+    const { choiceIds } = unpackMultiChoice(raw);
+    if (choiceIds.length === 0) return false;
+    const selectedCodes = choiceIds.map((cid) => {
+      const ch = parentField.choices?.find((c) => c.id === cid || c.code === cid);
+      return ch ? ch.code : cid;
+    });
+    const expectedList = Array.isArray(expectedValue) ? expectedValue.map(String) : [String(expectedValue)];
+    if (operatorCode === 'all_in') {
+      return expectedList.every((v) => selectedCodes.includes(v));
+    }
+    return expectedList.some((v) => selectedCodes.includes(v));
+  }
+  return raw === expectedValue;
+};
+
+/** Evalúa si un subcampo de una tarjeta bucle está activo según las respuestas de esa tarjeta. */
+export const isLoopFieldActive = (
+  field: FormField,
+  siblingFields: FormField[],
+  entryAnswers: Record<string, any>
+): boolean => {
+  const deps = field.dependencies ?? [];
+  if (deps.length === 0) return true;
+  const results = deps.map((d) => {
+    const parentField = siblingFields.find((f) => f.id === d.field_id);
+    if (!parentField) return true;
+    return evalFieldCondition(parentField, entryAnswers[parentField.id], d.operator_code, d.value);
+  });
+  return field.dependency_mode === 'OR' ? results.some(Boolean) : results.every(Boolean);
+};
+
+/** Subcampos visibles de una tarjeta bucle para sus respuestas actuales. */
+export const visibleLoopFields = (q: FormQuestion, entryAnswers?: Record<string, any>): FormField[] => {
+  const fields = visibleFields(q);
+  if (!entryAnswers) return fields;
+  return fields.filter((f) => isLoopFieldActive(f, fields, entryAnswers));
+};
+
 /** En preguntas `share_info` (Sí/No + soporte), el campo de soporte solo aplica si marcó Sí. */
 export const activeQuestionFields = (q: FormQuestion, answers: Record<string, any>): FormField[] => {
   const fields = visibleFields(q);
@@ -120,32 +175,7 @@ export const evalDependency = (
   const fields = visibleFields(parent);
   const parentField = dep.field_id ? fields.find((f) => f.id === dep.field_id) : fields[0];
   if (!parentField) return true;
-  const raw = answers[parentField.id];
-
-  if (parentField.field_type_code === 'boolean') {
-    return raw === dep.value;
-  }
-  if (parentField.field_type_code === 'singlechoice') {
-    const { choiceId } = unpackSingleChoice(raw);
-    if (!choiceId) return false;
-    const ch = parentField.choices?.find((c) => c.id === choiceId || c.code === choiceId);
-    const expected = String(dep.value);
-    return ch ? ch.code === expected || ch.id === expected : choiceId === expected;
-  }
-  if (parentField.field_type_code === 'multichoice') {
-    const { choiceIds } = unpackMultiChoice(raw);
-    if (choiceIds.length === 0) return false;
-    const selectedCodes = choiceIds.map((cid) => {
-      const ch = parentField.choices?.find((c) => c.id === cid || c.code === cid);
-      return ch ? ch.code : cid;
-    });
-    const expectedList = Array.isArray(dep.value) ? dep.value.map(String) : [String(dep.value)];
-    if (dep.operator_code === 'all_in') {
-      return expectedList.every((v) => selectedCodes.includes(v));
-    }
-    return expectedList.some((v) => selectedCodes.includes(v));
-  }
-  return raw === dep.value;
+  return evalFieldCondition(parentField, answers[parentField.id], dep.operator_code, dep.value);
 };
 
 /** Verifica si una tarjeta origen cumple la condición opcional de filtro (HU-09). */
@@ -220,7 +250,7 @@ export const validateIndicator = (
       const min = q.card_template.min_entries ?? 0;
       if (!errors[q.id] && entries.length < min) errors[q.id] = `Debe registrar al menos ${min} ficha(s).`;
       entries.forEach((entry, i) => {
-        visibleFields(q).forEach((f) => {
+        visibleLoopFields(q, entry.answers).forEach((f) => {
           const val = entry.answers[f.id];
           if (f.field_type_code === 'file' && Array.isArray(val) && val.length > Math.max(1, f.max_files ?? 1)) {
             errors[`${entry.id}_${f.id}`] = `«${f.label}» admite máximo ${Math.max(1, f.max_files ?? 1)} archivo(s) en la ficha #${i + 1}.`;

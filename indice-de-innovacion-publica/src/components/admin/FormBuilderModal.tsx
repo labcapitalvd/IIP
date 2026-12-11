@@ -5,6 +5,7 @@ import {
   FormSection,
   FormQuestion,
   FormField,
+  FieldDependency,
   QuestionDependency,
   QuestionKind,
   FileTypeInfo,
@@ -356,6 +357,304 @@ const FileExtras: React.FC<{
   );
 };
 
+const isLocalDepCandidate = (f: FormField) =>
+  f.field_type_code === 'boolean' || f.field_type_code === 'singlechoice' || f.field_type_code === 'multichoice';
+
+const wouldCreateLocalFieldCycle = (targetId: string, candidateParentId: string, allFields: FormField[]): boolean => {
+  if (targetId === candidateParentId) return true;
+  const byId = new Map(allFields.map((x) => [x.id, x]));
+  const seen = new Set<string>();
+  const stack = [candidateParentId];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    if (cur === targetId) return true;
+    if (seen.has(cur)) continue;
+    seen.add(cur);
+    const node = byId.get(cur);
+    for (const d of node?.dependencies ?? []) {
+      stack.push(d.field_id);
+    }
+  }
+  return false;
+};
+
+/** Dependencias de visibilidad locales entre subcampos de una misma pregunta bucle. */
+const LoopFieldDependencies: React.FC<{
+  field: FormField;
+  siblingFields: FormField[];
+  onChange: (updates: Partial<FormField>) => void;
+  pickerOpen: boolean;
+  onClosePicker: () => void;
+  onOpenNewPicker: () => void;
+}> = ({ field, siblingFields, onChange, pickerOpen, onClosePicker, onOpenNewPicker }) => {
+  const deps = field.dependencies ?? [];
+  const depMode = field.dependency_mode ?? 'AND';
+  const eligibleParents = siblingFields.filter(
+    (other) =>
+      other.id !== field.id &&
+      isLocalDepCandidate(other) &&
+      !wouldCreateLocalFieldCycle(field.id, other.id, siblingFields)
+  );
+
+  const [picker, setPicker] = useState<{
+    editIdx: number | null;
+    parentId: string;
+    value: boolean | string;
+    err: string | null;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!pickerOpen) return;
+    if (picker) return;
+    const first = eligibleParents[0];
+    if (!first) {
+      onClosePicker();
+      return;
+    }
+    setPicker({
+      editIdx: null,
+      parentId: first.id,
+      value: first.field_type_code === 'boolean' ? true : (first.choices?.[0]?.code ?? ''),
+      err: null,
+    });
+  }, [pickerOpen]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (deps.length === 0 && !picker) return null;
+
+  const parentById = new Map(siblingFields.map((x) => [x.id, x]));
+
+  const openPicker = (editIdx: number | null) => {
+    if (editIdx !== null && deps[editIdx]) {
+      const existing = deps[editIdx];
+      const val = Array.isArray(existing.value) ? (existing.value[0] ?? '') : existing.value;
+      setPicker({ editIdx, parentId: existing.field_id, value: val, err: null });
+      return;
+    }
+    onOpenNewPicker();
+    const first = eligibleParents[0];
+    if (!first) return;
+    setPicker({
+      editIdx: null,
+      parentId: first.id,
+      value: first.field_type_code === 'boolean' ? true : (first.choices?.[0]?.code ?? ''),
+      err: null,
+    });
+  };
+
+  const closePicker = () => {
+    setPicker(null);
+    onClosePicker();
+  };
+
+  const commitPicker = () => {
+    if (!picker) return;
+    const pf = parentById.get(picker.parentId);
+    if (!pf) return;
+    const others = deps.filter((_, idx) => idx !== picker.editIdx);
+    const valKey = String(picker.value);
+    if (others.some((d) => d.field_id === pf.id && String(d.value) === valKey)) {
+      setPicker({ ...picker, err: 'Ya existe una regla idéntica para ese campo y valor.' });
+      return;
+    }
+    if (
+      (pf.field_type_code === 'boolean' || (pf.field_type_code === 'singlechoice' && depMode === 'AND')) &&
+      others.some((d) => d.field_id === pf.id)
+    ) {
+      setPicker({
+        ...picker,
+        err: `En modo ${depMode}, no puedes agregar dos condiciones distintas sobre el mismo campo ${pf.field_type_code === 'boolean' ? 'Sí/No' : 'de selección única'}.`,
+      });
+      return;
+    }
+    const nextDep: FieldDependency = {
+      field_id: pf.id,
+      operator_code: pf.field_type_code === 'multichoice' ? 'any_in' : 'eq',
+      value: picker.value,
+    };
+    const nextDeps = [...deps];
+    if (picker.editIdx !== null) nextDeps[picker.editIdx] = nextDep;
+    else nextDeps.push(nextDep);
+    onChange({ dependencies: nextDeps, dependency_mode: depMode });
+    closePicker();
+  };
+
+  const removeAt = (idx: number) => {
+    onChange({ dependencies: deps.filter((_, i) => i !== idx) });
+  };
+
+  return (
+    <div className="p-2.5 rounded-xl bg-white border border-amber-200 space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-[11px] font-bold text-amber-800">
+          <CornerDownRight className="w-3.5 h-3.5" /> Condiciones de visibilidad
+          {deps.length > 0 && (
+            <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-900 font-mono text-[10px]">
+              {deps.length} regla(s)
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          {deps.length >= 2 && (
+            <select
+              className={`${inputCls} !w-auto !py-1 text-[11px] font-semibold`}
+              value={depMode}
+              onChange={(e) => onChange({ dependency_mode: e.target.value as 'AND' | 'OR' })}
+            >
+              <option value="AND">Cumplir todas (AND)</option>
+              <option value="OR">Cumplir cualquiera (OR)</option>
+            </select>
+          )}
+          {eligibleParents.length > 0 && !picker && (
+            <button
+              type="button"
+              onClick={() => openPicker(null)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 text-[11px] font-bold"
+            >
+              <Plus className="w-3.5 h-3.5" /> Añadir dependencia
+            </button>
+          )}
+        </div>
+      </div>
+
+      {deps.length > 0 && (
+        <div className="space-y-1.5">
+          {deps.map((d, di) => {
+            const pf = parentById.get(d.field_id);
+            const valLabel =
+              pf?.field_type_code === 'boolean'
+                ? d.value
+                  ? 'Sí'
+                  : 'No'
+                : (pf?.choices?.find((c) => c.code === String(d.value) || c.id === String(d.value))?.label ??
+                  String(d.value));
+            return (
+              <div
+                key={`${d.field_id}-${di}`}
+                className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-[11px]"
+              >
+                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                  {di > 0 && (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-mono font-bold text-[10px]">
+                      {depMode}
+                    </span>
+                  )}
+                  <span className="font-semibold text-slate-800 truncate max-w-[14rem]">
+                    {pf?.label || pf?.code || 'Campo'}
+                  </span>
+                  <span className="text-slate-500">es</span>
+                  <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200 font-semibold text-slate-800">
+                    {valLabel}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => openPicker(di)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 font-semibold"
+                  >
+                    <Pencil className="w-3 h-3" /> Editar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => removeAt(di)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-rose-200 bg-white text-rose-700 hover:bg-rose-50 font-semibold"
+                  >
+                    <Trash2 className="w-3 h-3" /> Quitar
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {picker && (() => {
+        const selPf = parentById.get(picker.parentId) ?? eligibleParents[0];
+        const choices = selPf?.choices ?? [];
+        return (
+          <div className="p-2.5 rounded-lg border border-dashed border-amber-400 bg-amber-50/40 space-y-2 text-[11px]">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-slate-800">
+                {picker.editIdx !== null ? 'Editar dependencia' : 'Nueva regla de dependencia'}
+              </span>
+              <button type="button" onClick={closePicker} className="text-slate-500 hover:underline">
+                Cancelar
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div>
+                <label className={labelCls}>1. Campo del bucle</label>
+                <select
+                  className={inputCls}
+                  value={selPf?.id ?? ''}
+                  onChange={(e) => {
+                    const nextPf = parentById.get(e.target.value);
+                    if (!nextPf) return;
+                    setPicker({
+                      ...picker,
+                      parentId: nextPf.id,
+                      value: nextPf.field_type_code === 'boolean' ? true : (nextPf.choices?.[0]?.code ?? ''),
+                      err: null,
+                    });
+                  }}
+                >
+                  {eligibleParents.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label || p.code}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className={labelCls}>2. Respuesta esperada</label>
+                {selPf?.field_type_code === 'boolean' ? (
+                  <select
+                    className={inputCls}
+                    value={picker.value ? 'true' : 'false'}
+                    onChange={(e) => setPicker({ ...picker, value: e.target.value === 'true', err: null })}
+                  >
+                    <option value="true">Sí</option>
+                    <option value="false">No</option>
+                  </select>
+                ) : (
+                  <select
+                    className={inputCls}
+                    value={String(picker.value)}
+                    onChange={(e) => setPicker({ ...picker, value: e.target.value, err: null })}
+                  >
+                    {choices.map((c) => (
+                      <option key={c.id} value={c.code}>
+                        {c.label || c.code}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            </div>
+            {picker.err && <p className="text-[11px] font-semibold text-rose-700">{picker.err}</p>}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={closePicker}
+                className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-slate-600 font-semibold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={commitPicker}
+                className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 font-bold hover:bg-amber-400"
+              >
+                {picker.editIdx !== null ? 'Guardar cambios' : 'Agregar regla'}
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+    </div>
+  );
+};
+
 /** Opciones, unidad y rango propios del tipo de campo. */
 const FieldTypeExtras: React.FC<{
   field: FormField;
@@ -618,6 +917,7 @@ const QuestionEditor: React.FC<{
   };
 
   const loopRefs = questionLoopRefs(question);
+  const [openFieldDepId, setOpenFieldDepId] = useState<string | null>(null);
   const [loopPicker, setLoopPicker] = useState<{
     editIdx: number | null;
     sourceId: string;
@@ -1394,10 +1694,36 @@ const QuestionEditor: React.FC<{
                             Título de tarjeta
                           </label>
                         )}
+                        {(f.dependencies?.length ?? 0) === 0 &&
+                          openFieldDepId !== f.id &&
+                          fields.some(
+                            (other) =>
+                              other.id !== f.id &&
+                              isLocalDepCandidate(other) &&
+                              !wouldCreateLocalFieldCycle(f.id, other.id, fields)
+                          ) && (
+                            <button
+                              type="button"
+                              onClick={() => setOpenFieldDepId(f.id)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 text-[11px] font-bold"
+                              title="Añadir dependencia dentro de este bucle"
+                            >
+                              <Plus className="w-3 h-3" /> Dependencia
+                            </button>
+                          )}
                         <button
                           type="button"
                           disabled={fields.length <= 1}
-                          onClick={() => setFields(fields.filter((x) => x.id !== f.id))}
+                          onClick={() =>
+                            setFields(
+                              fields
+                                .filter((x) => x.id !== f.id)
+                                .map((x) => ({
+                                  ...x,
+                                  dependencies: (x.dependencies ?? []).filter((d) => d.field_id !== f.id),
+                                }))
+                            )
+                          }
                           className="p-1.5 text-slate-400 hover:text-rose-600 disabled:opacity-30"
                           title="Quitar campo"
                         >
@@ -1415,6 +1741,14 @@ const QuestionEditor: React.FC<{
                       />
                     </div>
                     <FieldTypeExtras field={f} onChange={(u) => updateField(f.id, u)} />
+                    <LoopFieldDependencies
+                      field={f}
+                      siblingFields={fields}
+                      onChange={(u) => updateField(f.id, u)}
+                      pickerOpen={openFieldDepId === f.id}
+                      onOpenNewPicker={() => setOpenFieldDepId(f.id)}
+                      onClosePicker={() => setOpenFieldDepId((cur) => (cur === f.id ? null : cur))}
+                    />
                   </div>
                 ))}
                 <button
