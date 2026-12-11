@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertCircle, CalendarClock, FileText, Loader2, PlayCircle, CheckCircle2 } from 'lucide-react';
 import { EntityAssignment } from '../../types';
+import { DueDateBadge } from '../common/DueDateBadge';
 
 export const STATUS_LABEL: Record<EntityAssignment['status'], string> = {
   pending: 'Pendiente',
@@ -93,6 +94,7 @@ export const EntityFormsView: React.FC<AssignmentsState & { onFill: (a: EntityAs
               </span>
               <span className="flex items-center gap-1.5">
                 <CalendarClock className="w-3.5 h-3.5" /> Fecha límite: {formatDate(a.due_date)}
+                <DueDateBadge dueDate={a.due_date} status={a.status} />
               </span>
             </div>
             {a.status === 'submitted' && a.reopen_status === 'pending' && (

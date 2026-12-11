@@ -202,7 +202,7 @@ export const GuidedDiagnostic: React.FC<Props> = ({ assignment, onExit, onSelect
 
   return (
     <div className="flex min-h-screen flex-col bg-iip-bg font-sans text-iip-ink">
-      <WizardHeader onExit={onExit} />
+      <WizardHeader onExit={onExit} dueDate={assignment.due_date} status={effectiveStage === 'done' ? 'submitted' : assignment.status} />
       <Stepper current={effectiveStage} canGo={canGo} onGo={onStepperGo} />
 
       <main className="mx-auto w-full max-w-[1500px] flex-1 px-4 py-4 sm:px-6">
