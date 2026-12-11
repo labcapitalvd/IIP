@@ -2,7 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Download, X } from 'lucide-react';
 import { FormField, IIPForm } from '../../../types';
-import { AnswerState, activeQuestionFields, activeQuestions, buildIndicatorRefs, isFilled, visibleFields } from '../../../utils/guidedForm';
+import { AnswerState, activeQuestionFields, activeQuestions, buildIndicatorRefs, isFilled, visibleFields, visibleLoopFields } from '../../../utils/guidedForm';
 import { numberQuestions, unpackMultiChoice, unpackSingleChoice } from '../../../utils/formTree';
 
 /** Texto legible de una respuesta (etiquetas de opciones en lugar de ids). */
@@ -124,7 +124,7 @@ export const AnswersReport: React.FC<Props> = ({ form, selectedIds, state, entit
                                     <li key={e.id} className="rounded-xl bg-iip-bg p-3">
                                       <p className="font-bold">#{i + 1} {e.title}</p>
                                       <dl className="mt-1 space-y-1">
-                                        {visibleFields(q).map((f) => (
+                                        {visibleLoopFields(q, e.answers).map((f) => (
                                           <div key={f.id}><dt className="inline text-iip-muted">{f.label}: </dt><dd className="inline"><Value text={answerText(f, e.answers[f.id])} /></dd></div>
                                         ))}
                                       </dl>

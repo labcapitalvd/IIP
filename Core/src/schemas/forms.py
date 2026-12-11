@@ -121,9 +121,37 @@ class CreateFieldRequest(BaseSchema):
         default=False,
         description="Si es True en un bucle, el valor de este campo da título a la tarjeta.",
     )
+    dependency_mode: Literal["AND", "OR"] = Field(
+        default="AND",
+        description="Cómo se combinan las dependencias locales del subcampo dentro de un bucle",
+    )
+    dependencies: list["FieldDependencyRequest"] = Field(
+        default_factory=list,
+        description="Dependencias locales hacia otros subcampos del mismo bucle",
+    )
     field_choices: list["CreateFieldChoiceRequest"] = Field(
         default_factory=list,
         description="Opciones del campo (solo aplica a tipos de selección)",
+    )
+
+
+class FieldDependencyRequest(BaseSchema):
+    """Condición local entre subcampos de una misma pregunta bucle."""
+
+    depends_on_field_code: str = Field(
+        ...,
+        min_length=1,
+        max_length=50,
+        description="Código del campo padre dentro del mismo bucle",
+    )
+    operator_code: str = Field(
+        default="eq",
+        max_length=20,
+        description="Operador de comparación ('eq', 'any_in', 'all_in')",
+    )
+    expected_value: bool | str | list[str] = Field(
+        default=True,
+        description="Valor esperado: bool (Sí/No), código de opción (single_choice) o lista/código (multi_choice)",
     )
 
 
@@ -403,6 +431,12 @@ class ResponseFieldChoiceTree(UuidSchema):
     text_input: ChoiceTextInputSchema | None = None
 
 
+class ResponseFieldDependency(BaseSchema):
+    field_id: UUID
+    operator_code: str = "eq"
+    expected_value: bool | str | list[str] = True
+
+
 class ResponseFieldTree(UuidSchema):
     code: str
     label: str
@@ -418,6 +452,8 @@ class ResponseFieldTree(UuidSchema):
     max_value: float | None = None
     max_choices: int | None = None
     is_card_title: bool = False
+    dependency_mode: Literal["AND", "OR"] = "AND"
+    dependencies: list[ResponseFieldDependency] = Field(default_factory=list)
     field_choices: list[ResponseFieldChoiceTree] = Field(default_factory=list)
 
 

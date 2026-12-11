@@ -521,6 +521,45 @@ export const findFormIssue = (form: IIPForm): FormIssue | null => {
             if (!fields.length) return at(`${qn}: agregue al menos un campo a la tarjeta.`, q.id);
           }
           for (const f of fields) {
+            if (kind === 'loop' && (f.dependencies?.length ?? 0) > 0) {
+              const fById = new Map(fields.map((x) => [x.id, x]));
+              const fMode = f.dependency_mode ?? 'AND';
+              const seenFPairs = new Set<string>();
+              const seenFSingle = new Set<string>();
+              for (const fdep of f.dependencies ?? []) {
+                const pf = fById.get(fdep.field_id);
+                if (!pf || pf.id === f.id) {
+                  return at(`${qn}: el campo origen de la dependencia interna no existe en el bucle o es el mismo campo.`, q.id);
+                }
+                const fk = pf.field_type_code;
+                const pKey = `${fdep.field_id}::${String(fdep.value)}`;
+                if (seenFPairs.has(pKey)) {
+                  return at(`${qn}: el campo «${f.label || f.code}» tiene reglas internas duplicadas.`, q.id);
+                }
+                seenFPairs.add(pKey);
+                if ((fk === 'boolean' || (fk === 'singlechoice' && fMode === 'AND')) && seenFSingle.has(fdep.field_id)) {
+                  return at(`${qn}: el campo «${f.label || f.code}» no puede combinar múltiples condiciones sobre el mismo campo del bucle.`, q.id);
+                }
+                seenFSingle.add(fdep.field_id);
+              }
+              const fVisiting = new Set<string>();
+              const fVisited = new Set<string>();
+              const hasFieldCycle = (fid: string): boolean => {
+                if (fVisiting.has(fid)) return true;
+                if (fVisited.has(fid)) return false;
+                fVisiting.add(fid);
+                const node = fById.get(fid);
+                for (const fd of node?.dependencies ?? []) {
+                  if (fById.has(fd.field_id) && hasFieldCycle(fd.field_id)) return true;
+                }
+                fVisiting.delete(fid);
+                fVisited.add(fid);
+                return false;
+              };
+              if (hasFieldCycle(f.id)) {
+                return at(`${qn}: las dependencias internas del bucle forman un ciclo.`, q.id);
+              }
+            }
             if (kind === 'loop' && !labelOk(f.label)) return at(`${qn}: todos los campos de la tarjeta necesitan nombre.`, q.id);
             if (f.field_type_code === 'file') {
               if (!f.allowed_file_types?.length && !f.custom_file_extensions?.length) {
@@ -622,6 +661,7 @@ export const toCreateFormRequest = (form: IIPForm) => {
             .filter((x): x is NonNullable<typeof x> => x !== null)
         : [];
 
+    const qFieldsById = new Map(questionFields(q).map((f) => [f.id, f]));
     return {
       code: q.code,
       label: q.label,
@@ -664,6 +704,21 @@ export const toCreateFormRequest = (form: IIPForm) => {
             max_value: f.field_type_code === 'numeric' ? (f.max_value ?? null) : null,
             max_choices: f.field_type_code === 'multichoice' ? (f.max_choices ?? null) : null,
             is_card_title: f.field_type_code === 'text' ? Boolean(f.is_card_title) : false,
+            dependency_mode: kind === 'loop' ? (f.dependency_mode ?? 'AND') : 'AND',
+            dependencies:
+              kind === 'loop'
+                ? (f.dependencies ?? [])
+                    .map((fd) => {
+                      const pf = qFieldsById.get(fd.field_id);
+                      if (!pf) return null;
+                      return {
+                        depends_on_field_code: pf.code,
+                        operator_code: fd.operator_code ?? 'eq',
+                        expected_value: fd.value,
+                      };
+                    })
+                    .filter((x): x is NonNullable<typeof x> => x !== null)
+                : [],
             field_choices: (f.choices ?? []).map((c, ci) => ({
               code: c.code,
               label: c.label,
@@ -742,6 +797,12 @@ export const fromFormTree = (tree: FormTree): IIPForm => {
       max_value: type === 'numeric' ? (f.max_value ?? undefined) : undefined,
       max_choices: type === 'multichoice' ? (f.max_choices ?? null) : undefined,
       is_card_title: type === 'text' ? Boolean(f.is_card_title) : false,
+      dependency_mode: f.dependency_mode === 'OR' ? 'OR' : 'AND',
+      dependencies: (f.dependencies ?? []).map((fd) => ({
+        field_id: fd.field_id,
+        operator_code: fd.operator_code ?? 'eq',
+        value: fd.expected_value,
+      })),
     };
   };
 

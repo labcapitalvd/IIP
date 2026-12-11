@@ -91,6 +91,7 @@ class Field(Base):
     display_order: Mapped[int] = column_integer(default=0)
     max_choices: Mapped[Optional[int]] = column_integer(nullable=True)
     is_card_title: Mapped[bool] = column_bool(default=False)
+    dependency_mode: Mapped[str] = column_short_text(length=10, default="AND")
     updated_at: Mapped[datetime] = column_updated_at()
 
     field_type: Mapped["FieldType"] = relationship(

@@ -3,7 +3,7 @@ import { AlertCircle, ChevronDown, Plus, Trash2 } from 'lucide-react';
 import { useFormSubmission } from '../../../context/FormSubmissionContext';
 import { FormQuestion, FormSection } from '../../../types';
 import { allQuestions, kindOf, numberQuestions, questionDeps, questionLoopRefs, unpackMultiChoice } from '../../../utils/formTree';
-import { activeQuestionFields, activeQuestions, isFilled, visibleFields } from '../../../utils/guidedForm';
+import { activeQuestionFields, activeQuestions, isFilled, visibleFields, visibleLoopFields } from '../../../utils/guidedForm';
 import { FieldInput } from './FieldInput';
 
 type CardEntry = { id: string; title: string; answers: Record<string, any>; parent_id?: string | null };
@@ -92,7 +92,7 @@ export const IndicatorForm: React.FC<{ indicator: FormSection }> = ({ indicator 
           )}
         </div>
         <div id={panelId} role="region" hidden={!open} className="grid gap-4 border-t border-iip-line p-4 md:grid-cols-2">
-          {visibleFields(q).map((f) => (
+          {visibleLoopFields(q, entry.answers).map((f) => (
             <div key={f.id} className={f.field_type_code === 'text' ? 'md:col-span-2' : ''}>
               <FieldInput
                 field={f}
