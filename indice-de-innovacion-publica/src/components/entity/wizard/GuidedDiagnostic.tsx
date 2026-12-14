@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, Eye, FileText, Loader2, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Eye, FileText, HelpCircle, Loader2, X } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 import { useApp } from '../../../context/AppContext';
 import { useFormSubmission } from '../../../context/FormSubmissionContext';
@@ -69,6 +69,14 @@ export const GuidedDiagnostic: React.FC<Props> = ({
   const [restoring, setRestoring] = useState(false);
   const [showAnswers, setShowAnswers] = useState(false);
   const [previewNoticeDismissed, setPreviewNoticeDismissed] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+
+  useEffect(() => {
+    if (!helpOpen) return;
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setHelpOpen(false);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [helpOpen]);
   const { user } = useAuth();
   const headingRef = useRef<HTMLHeadingElement>(null);
   const latest = useRef({ localUpdatedAt });
@@ -174,8 +182,16 @@ export const GuidedDiagnostic: React.FC<Props> = ({
           })
         );
       } else {
-        window.scrollTo({ top: 0 });
-        requestAnimationFrame(() => headingRef.current?.focus());
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => {
+            if (headingRef.current) {
+              headingRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              headingRef.current.focus({ preventScroll: true });
+            } else {
+              window.scrollTo({ top: 0 });
+            }
+          })
+        );
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -184,21 +200,25 @@ export const GuidedDiagnostic: React.FC<Props> = ({
 
   const handleNext = () => {
     if (!current) return;
-    const errs = validateIndicator(current.indicator, state, allQuestions(ctx.activeForm));
-    ctx.setFormErrors(errs);
-    if (Object.keys(errs).length) {
-      requestAnimationFrame(() =>
-        requestAnimationFrame(() => {
-          const invalid = document.querySelector<HTMLElement>('[aria-invalid="true"]');
-          if (invalid) {
-            invalid.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            invalid.focus({ preventScroll: true });
-          } else {
-            document.querySelector<HTMLElement>('[role="alert"] a')?.focus();
-          }
-        })
-      );
-      return;
+    if (isPreview) {
+      ctx.setFormErrors({});
+    } else {
+      const errs = validateIndicator(current.indicator, state, allQuestions(ctx.activeForm));
+      ctx.setFormErrors(errs);
+      if (Object.keys(errs).length) {
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => {
+            const invalid = document.querySelector<HTMLElement>('[aria-invalid="true"]');
+            if (invalid) {
+              invalid.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              invalid.focus({ preventScroll: true });
+            } else {
+              document.querySelector<HTMLElement>('[role="alert"] a')?.focus();
+            }
+          })
+        );
+        return;
+      }
     }
     if (safeIndex >= refs.length - 1) {
       setStage('review');
@@ -276,7 +296,7 @@ export const GuidedDiagnostic: React.FC<Props> = ({
       )}
       <Stepper current={effectiveStage} />
 
-      <main className="mx-auto w-full max-w-[1500px] flex-1 px-4 py-4 sm:px-6">
+      <main className="mx-auto w-full min-w-0 max-w-[1500px] flex-1 px-4 py-4 pb-28 sm:px-6">
         {restoring && (
           <p role="status" className="mb-3 flex items-center gap-2 text-sm text-iip-muted"><Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Recuperando su borrador…</p>
         )}
@@ -289,18 +309,46 @@ export const GuidedDiagnostic: React.FC<Props> = ({
 
         {effectiveStage === 'fill' &&
           (current ? (
-            <div className="grid gap-4 lg:grid-cols-[300px_minmax(0,1fr)_340px] xl:grid-cols-[320px_minmax(0,1fr)_380px]">
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-[280px_minmax(0,1fr)] xl:grid-cols-[300px_minmax(0,1fr)]">
               <ComponentSidebar refs={refs} current={current} state={state} componentNumber={componentNumber} onGo={go} />
 
-              <section aria-labelledby="indicator-title" className="rounded-3xl border border-iip-line bg-white p-5 shadow-sm sm:p-7">
-                <div className="flex flex-wrap items-center gap-3 border-b border-iip-line pb-4">
-                  <span className="rounded-xl bg-iip-yellow px-3 py-1.5 text-base font-extrabold text-iip-ink">
-                    Variable {(current.component.children ?? []).findIndex((v) => v.id === current.variable.id) + 1}
-                  </span>
-                  <h2 className="text-lg font-extrabold leading-snug sm:text-xl">{current.variable.label}</h2>
+              <section aria-labelledby="indicator-title" className="min-w-0 rounded-3xl border border-iip-line bg-white p-5 shadow-sm sm:p-7">
+                <div
+                  data-testid="wizard-sticky-breadcrumb"
+                  className={`sticky z-10 -mx-5 -mt-5 mb-5 flex flex-wrap items-center justify-between gap-2 rounded-t-3xl border-b border-iip-line bg-white/95 px-5 py-3 backdrop-blur sm:-mx-7 sm:-mt-7 sm:px-7 ${
+                    isPreview ? 'top-[94px] sm:top-[56px]' : 'top-0'
+                  }`}
+                >
+                  <nav aria-label="Ubicación actual" className="flex min-w-0 flex-wrap items-center gap-1.5 text-sm">
+                    <span className="rounded-lg bg-iip-navy px-2 py-0.5 text-xs font-extrabold text-white shrink-0">
+                      C{componentNumber(current.component.id)}
+                    </span>
+                    <span className="truncate max-w-[14rem] font-semibold text-iip-muted sm:max-w-xs" title={current.component.label}>
+                      {current.component.label}
+                    </span>
+                    <span className="text-slate-400" aria-hidden="true">›</span>
+                    <span className="rounded-lg bg-iip-yellow px-2.5 py-0.5 text-xs font-extrabold text-iip-ink shrink-0">
+                      Variable {(current.component.children ?? []).findIndex((v) => v.id === current.variable.id) + 1}
+                    </span>
+                    <span className="truncate max-w-[16rem] font-bold text-iip-ink sm:max-w-sm" title={current.variable.label}>
+                      {current.variable.label}
+                    </span>
+                  </nav>
+
+                  <button
+                    type="button"
+                    data-testid="toggle-help-drawer"
+                    aria-expanded={helpOpen}
+                    aria-controls="help-drawer"
+                    onClick={() => setHelpOpen(true)}
+                    className="iip-focus inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-iip-line bg-iip-bg px-3 py-1.5 text-xs font-bold text-iip-navy hover:bg-iip-yellow-50"
+                  >
+                    <HelpCircle className="h-4 w-4" aria-hidden="true" />
+                    <span>Ayuda</span>
+                  </button>
                 </div>
 
-                <h3 id="indicator-title" ref={headingRef} tabIndex={-1} className="mt-5 text-lg font-extrabold leading-snug outline-none">
+                <h3 id="indicator-title" ref={headingRef} tabIndex={-1} className={`${isPreview ? 'scroll-mt-56 sm:scroll-mt-36' : 'scroll-mt-24'} scroll-mb-28 text-lg font-extrabold leading-snug outline-none sm:text-xl`}>
                   Indicador {allRefs.findIndex((r) => r.indicator.id === current.indicator.id) + 1}. {current.indicator.label}
                 </h3>
                 {current.indicator.description && <p className="mt-2 text-[15px] leading-relaxed text-iip-muted">{current.indicator.description}</p>}
@@ -310,14 +358,44 @@ export const GuidedDiagnostic: React.FC<Props> = ({
                 </div>
               </section>
 
-              <HelpPanel component={current.component} variable={current.variable} indicator={current.indicator} />
+              {helpOpen && (
+                <div
+                  id="help-drawer"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label="Ayuda contextual"
+                  onKeyDown={(e) => e.key === 'Escape' && setHelpOpen(false)}
+                  onClick={(e) => e.target === e.currentTarget && setHelpOpen(false)}
+                  className="fixed inset-0 z-50 flex justify-end bg-iip-ink/50 backdrop-blur-[1px]"
+                >
+                  <div className="h-full w-full max-w-md overflow-y-auto bg-iip-bg p-4 shadow-2xl sm:p-5">
+                    <HelpPanel
+                      component={current.component}
+                      variable={current.variable}
+                      indicator={current.indicator}
+                      onClose={() => setHelpOpen(false)}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
             <p className="rounded-2xl bg-white p-6 text-center text-iip-muted">Los componentes elegidos no tienen indicadores por responder.</p>
           ))}
 
         {effectiveStage === 'review' && (
-          <ReviewStep refs={refs} state={state} allFormQuestions={allQuestions(ctx.activeForm)} componentNumber={componentNumber} onEdit={(i, qId) => go(i, true, qId)} onBack={() => go(safeIndex)} onSubmit={() => setShowReviewModal(true)} />
+          <ReviewStep
+            refs={refs}
+            allRefs={allRefs}
+            state={state}
+            allFormQuestions={allQuestions(ctx.activeForm)}
+            componentNumber={componentNumber}
+            isPreview={isPreview}
+            onEdit={(i, qId) => go(i, true, qId)}
+            onSelectComponents={() => setStage('components')}
+            onBack={() => go(safeIndex)}
+            onSubmit={() => setShowReviewModal(true)}
+          />
         )}
 
         {effectiveStage === 'done' && (

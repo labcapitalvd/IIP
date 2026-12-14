@@ -274,7 +274,7 @@ export interface CardTemplate {
  * - loop: pregunta bucle (tarjetas repetibles). Se habilita según la respuesta Sí/No
  *   de otra pregunta del mismo indicador (`depends_on`).
  */
-export type QuestionKind = 'text' | 'numeric' | 'single_choice' | 'multi_choice' | 'boolean' | 'file' | 'loop' | 'share_info';
+export type QuestionKind = 'text' | 'numeric' | 'single_choice' | 'multi_choice' | 'boolean' | 'file' | 'multi_field' | 'loop' | 'share_info';
 
 export interface FormLoopReference {
   id?: string;

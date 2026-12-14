@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, ChevronDown, Plus, Trash2 } from 'lucide-react';
 import { useFormSubmission } from '../../../context/FormSubmissionContext';
 import { FormQuestion, FormSection } from '../../../types';
-import { allQuestions, isLoopShareInfoPair, kindOf, numberQuestions, questionDeps, questionLoopRefs, unpackMultiChoice } from '../../../utils/formTree';
+import { allQuestions, formatLoopCardTitle, isLoopShareInfoPair, kindOf, numberQuestions, questionDeps, questionLoopRefs, unpackMultiChoice } from '../../../utils/formTree';
 import { activeQuestionFields, activeQuestions, isFilled, visibleFields, visibleLoopFields } from '../../../utils/guidedForm';
 import { FieldInput } from './FieldInput';
 
@@ -126,7 +126,13 @@ export const IndicatorForm: React.FC<{ indicator: FormSection }> = ({ indicator 
     const open = openIds.has(entry.id);
     const panelId = `panel_${entry.id}`;
     const errCount = Object.keys(errors).filter((k) => k.startsWith(`${entry.id}_`)).length;
-    const fallback = `${q.card_template.label || 'Registro'} ${i + 1}`;
+    const allCardFields = visibleFields(q);
+    const titleField = allCardFields.find((f) => f.is_card_title);
+    const cardTitle = titleField
+      ? formatLoopCardTitle(q.card_template.label, i, entry.answers[titleField.id])
+      : entry.parent_id && entry.title
+        ? entry.title
+        : formatLoopCardTitle(q.card_template.label, i);
     return (
       <li key={entry.id} className={`rounded-2xl border bg-iip-bg/60 ${errCount ? 'border-rose-300' : 'border-iip-line'}`}>
         <div className="flex items-center gap-2 p-3">
@@ -135,7 +141,7 @@ export const IndicatorForm: React.FC<{ indicator: FormSection }> = ({ indicator 
             onClick={() => toggle(entry.id)}
             aria-expanded={open}
             aria-controls={panelId}
-            aria-label={`${open ? 'Contraer' : 'Expandir'} ${entry.title || fallback}`}
+            aria-label={`${open ? 'Contraer' : 'Expandir'} ${cardTitle}`}
             className="iip-focus flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-iip-navy text-sm font-bold text-white"
           >
             <ChevronDown className={`h-4 w-4 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
@@ -146,7 +152,7 @@ export const IndicatorForm: React.FC<{ indicator: FormSection }> = ({ indicator 
             onClick={() => toggle(entry.id)}
             className="iip-focus min-w-0 flex-1 truncate rounded-lg px-2 py-1 text-left text-[15px] font-bold text-iip-ink"
           >
-            {entry.title || fallback}
+            {cardTitle}
           </button>
           {errCount > 0 && !open && <span className="shrink-0 rounded-lg bg-rose-50 px-2 py-0.5 text-xs font-semibold text-rose-700">{errCount} pendiente(s)</span>}
           {reference && <span className="hidden shrink-0 rounded-lg border border-sky-200 bg-sky-50 px-2 py-0.5 text-xs font-semibold text-sky-800 sm:inline">Ref.: {reference}</span>}
@@ -158,7 +164,6 @@ export const IndicatorForm: React.FC<{ indicator: FormSection }> = ({ indicator 
         </div>
         <div id={panelId} role="region" hidden={!open} className="grid gap-4 border-t border-iip-line p-4 md:grid-cols-2">
           {(() => {
-            const allCardFields = visibleFields(q);
             const visFields = visibleLoopFields(q, entry.answers);
             const nodes: React.ReactNode[] = [];
             for (let idx = 0; idx < visFields.length; idx += 1) {
@@ -172,7 +177,7 @@ export const IndicatorForm: React.FC<{ indicator: FormSection }> = ({ indicator 
                       domId={`${entry.id}_${f.id}`}
                       value={entry.answers[f.id]}
                       error={errors[`${entry.id}_${f.id}`]}
-                      loopName={entry.title?.trim() || fallback}
+                      loopName={cardTitle}
                       onChange={(v) => setCardEntryFieldValue(q.id, entry.id, f.id, v)}
                     />
                     <FieldInput
@@ -180,7 +185,7 @@ export const IndicatorForm: React.FC<{ indicator: FormSection }> = ({ indicator 
                       domId={`${entry.id}_${companion.id}`}
                       value={entry.answers[companion.id]}
                       error={errors[`${entry.id}_${companion.id}`]}
-                      loopName={entry.title?.trim() || fallback}
+                      loopName={cardTitle}
                       onChange={(v) => setCardEntryFieldValue(q.id, entry.id, companion.id, v)}
                     />
                   </div>
@@ -189,14 +194,15 @@ export const IndicatorForm: React.FC<{ indicator: FormSection }> = ({ indicator 
               } else {
                 const rawIdx = allCardFields.findIndex((af) => af.id === f.id);
                 const isCollapsedShareInfo = rawIdx >= 0 && isLoopShareInfoPair(allCardFields, rawIdx);
+                const fullWidth = f.field_type_code === 'text' || f.field_type_code === 'file' || isCollapsedShareInfo;
                 nodes.push(
-                  <div key={f.id} className={f.field_type_code === 'text' || isCollapsedShareInfo ? 'md:col-span-2' : ''}>
+                  <div key={f.id} className={fullWidth ? 'md:col-span-2' : ''}>
                     <FieldInput
                       field={f}
                       domId={`${entry.id}_${f.id}`}
                       value={entry.answers[f.id]}
                       error={errors[`${entry.id}_${f.id}`]}
-                      loopName={entry.title?.trim() || fallback}
+                      loopName={cardTitle}
                       onChange={(v) => setCardEntryFieldValue(q.id, entry.id, f.id, v)}
                     />
                   </div>
@@ -293,7 +299,7 @@ export const IndicatorForm: React.FC<{ indicator: FormSection }> = ({ indicator 
               });
             }
             return (
-              <section key={q.id} id={`${q.id}-wrap`} className="scroll-mt-24 space-y-3" aria-label={q.label}>
+              <section key={q.id} id={`${q.id}-wrap`} className="scroll-mt-24 scroll-mb-28 space-y-3" aria-label={q.label}>
                 {statement}
                 {sourceLabels.length > 0 && (
                   <p className="text-sm text-sky-800">
@@ -317,7 +323,7 @@ export const IndicatorForm: React.FC<{ indicator: FormSection }> = ({ indicator 
           }
 
           return (
-            <section key={q.id} id={`${q.id}-wrap`} className="scroll-mt-24 space-y-3" aria-label={q.label}>
+            <section key={q.id} id={`${q.id}-wrap`} className="scroll-mt-24 scroll-mb-28 space-y-3" aria-label={q.label}>
               {statement}
               {loopError(q)}
               {mine.length === 0 ? (
@@ -333,14 +339,19 @@ export const IndicatorForm: React.FC<{ indicator: FormSection }> = ({ indicator 
         }
 
         const fields = activeQuestionFields(q, answers);
+        const qKind = kindOf(q);
         const single = fields.length === 1;
-        const share = kindOf(q) === 'share_info';
+        const share = qKind === 'share_info';
+        const isMultiField = qKind === 'multi_field';
         return (
-          <section key={q.id} id={`${q.id}-wrap`} className="scroll-mt-24 space-y-3" aria-label={q.label}>
+          <section key={q.id} id={`${q.id}-wrap`} className="scroll-mt-24 scroll-mb-28 space-y-3" aria-label={q.label}>
             {statement}
-            <div className="space-y-4">
+            <div className={isMultiField ? 'grid gap-4 rounded-2xl border border-iip-line bg-iip-bg/40 p-4 md:grid-cols-2' : 'space-y-4'}>
               {fields.map((f, fi) => (
-                <React.Fragment key={f.id}>
+                <div
+                  key={f.id}
+                  className={isMultiField && (f.field_type_code === 'text' || f.field_type_code === 'file') ? 'md:col-span-2' : undefined}
+                >
                   {confirmUncheck && confirmUncheck.fieldId === f.id && (
                     <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900 flex flex-wrap items-center justify-between gap-2">
                       <span>
@@ -415,7 +426,7 @@ export const IndicatorForm: React.FC<{ indicator: FormSection }> = ({ indicator 
                       setFieldValue(f.id, v);
                     }}
                   />
-                </React.Fragment>
+                </div>
               ))}
             </div>
           </section>

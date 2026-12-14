@@ -18,12 +18,15 @@ import { IipProgress } from './ProgressBar';
 
 interface Props {
   refs: IndicatorRef[];
+  allRefs?: IndicatorRef[];
   state: AnswerState;
   allFormQuestions?: FormQuestion[];
   componentNumber: (componentId: string) => number;
   onEdit: (index: number, questionId?: string) => void;
+  onSelectComponents?: () => void;
   onBack: () => void;
   onSubmit: () => void;
+  isPreview?: boolean;
 }
 
 const AnswerValue: React.FC<{ field: FormField; value: any }> = ({ field, value }) => {
@@ -67,16 +70,24 @@ const AnswerValue: React.FC<{ field: FormField; value: any }> = ({ field, value 
 /** Etapa 4: revisión completa por componente, variable, indicador y pregunta antes de radicar (HU-39). */
 export const ReviewStep: React.FC<Props> = ({
   refs,
+  allRefs,
   state,
   allFormQuestions,
   componentNumber,
   onEdit,
+  onSelectComponents,
   onBack,
   onSubmit,
+  isPreview = false,
 }) => {
-  const contextQs = allFormQuestions ?? refs.flatMap((r) => r.indicator.questions ?? []);
-  const pending = refs.filter((r) => !indicatorProgress(r.indicator, state, contextQs).complete);
-  const pct = progressOf(refs, state);
+  const fullRefs = allRefs ?? refs;
+  const contextQs = allFormQuestions ?? fullRefs.flatMap((r) => r.indicator.questions ?? []);
+  const pendingAll = fullRefs.filter((r) => !indicatorProgress(r.indicator, state, contextQs).complete);
+  const selectedCompIds = new Set(refs.map((r) => r.component.id));
+  const missingComponents = fullRefs
+    .filter((r, i, all) => !selectedCompIds.has(r.component.id) && all.findIndex((x) => x.component.id === r.component.id) === i)
+    .map((r) => r.component);
+  const pct = progressOf(fullRefs, state);
   const components = refs.filter((r, i, all) => all.findIndex((x) => x.component.id === r.component.id) === i).map((r) => r.component);
 
   const [openComponents, setOpenComponents] = useState<Set<string>>(() => new Set(components.map((c) => c.id)));
@@ -94,14 +105,32 @@ export const ReviewStep: React.FC<Props> = ({
     <section aria-labelledby="rev-title" className="mx-auto w-full max-w-4xl rounded-3xl border border-iip-line bg-white p-5 shadow-sm sm:p-8">
       <h2 id="rev-title" className="text-2xl font-extrabold text-iip-ink">Revisión antes del envío</h2>
       <div className="mt-3 flex items-center gap-3">
-        <IipProgress value={pct} label="Indicadores completos" tone={pending.length ? 'yellow' : 'green'} />
+        <IipProgress value={pct} label="Indicadores completos" tone={pendingAll.length ? 'yellow' : 'green'} />
         <span className="w-12 text-right text-sm font-bold text-iip-ink">{pct}%</span>
       </div>
 
-      {pending.length > 0 ? (
+      {missingComponents.length > 0 ? (
+        <div role="status" className="mt-4 flex flex-wrap items-start justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-sm font-semibold text-amber-900">
+          <div className="flex min-w-0 flex-1 items-start gap-2">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>
+              Para enviar el formulario debe completar todos los componentes ({missingComponents.map((c) => `Componente ${componentNumber(c.id)}`).join(', ')} aún sin incluir). Mientras tanto puede guardar su avance como borrador.
+            </span>
+          </div>
+          {onSelectComponents && (
+            <button
+              type="button"
+              onClick={onSelectComponents}
+              className="iip-focus shrink-0 rounded-lg border border-amber-400 bg-white px-3 py-1.5 text-xs font-extrabold text-amber-950 hover:bg-amber-100"
+            >
+              Seleccionar componentes
+            </button>
+          )}
+        </div>
+      ) : pendingAll.length > 0 ? (
         <p role="status" className="mt-4 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm font-semibold text-amber-900">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-          Faltan {pending.length} indicador(es) por completar. Use «Completar» o «Editar» para ir a cada pregunta.
+          Faltan {pendingAll.length} indicador(es) por completar. Use «Completar» o «Editar» para ir a cada pregunta; mientras tanto puede guardar como borrador.
         </p>
       ) : (
         <p role="status" className="mt-4 flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm font-semibold text-emerald-900">
@@ -253,8 +282,8 @@ export const ReviewStep: React.FC<Props> = ({
         <button type="button" onClick={onBack} className="iip-focus flex items-center gap-2 rounded-xl border-2 border-iip-line px-5 py-3 text-[15px] font-bold text-iip-ink hover:bg-iip-bg">
           <ArrowLeft className="h-5 w-5" aria-hidden="true" /> Volver al diligenciamiento
         </button>
-        <button type="button" onClick={onSubmit} disabled={pending.length > 0} className="iip-focus flex items-center gap-2 rounded-xl bg-iip-yellow px-6 py-3 text-[15px] font-extrabold text-iip-ink shadow-sm hover:bg-iip-yellow-600 disabled:cursor-not-allowed disabled:opacity-50">
-          <Send className="h-5 w-5" aria-hidden="true" /> Revisar y enviar
+        <button type="button" onClick={onSubmit} disabled={!isPreview && pendingAll.length > 0} className="iip-focus flex items-center gap-2 rounded-xl bg-iip-yellow px-6 py-3 text-[15px] font-extrabold text-iip-ink shadow-sm hover:bg-iip-yellow-600 disabled:cursor-not-allowed disabled:opacity-50">
+          <Send className="h-5 w-5" aria-hidden="true" /> {isPreview ? 'Simular envío' : 'Revisar y enviar'}
         </button>
       </div>
     </section>

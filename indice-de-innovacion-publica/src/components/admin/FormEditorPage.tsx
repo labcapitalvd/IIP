@@ -82,7 +82,7 @@ export const FormEditorPage: React.FC<FormEditorPageProps> = ({ route }) => {
     return () => {
       alive = false;
     };
-  }, [route.mode, formId, isLoadingData]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [route.mode, formId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleBack = () => navigate(ROUTES.admin.forms);
 

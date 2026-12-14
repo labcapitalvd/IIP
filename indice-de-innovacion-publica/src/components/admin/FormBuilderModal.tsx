@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, useContext, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   IIPForm,
   EntityAssignment,
@@ -50,6 +50,7 @@ import {
   analyzeFormConfig,
   distributeWeightsEvenly,
   formWeight,
+  formatShortSavedAt,
   formatWeight,
   getIndicators,
   getVariables,
@@ -105,6 +106,74 @@ const isSameSelection = (a: Selection, b: Selection) =>
 const inputCls =
   'w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs text-slate-900 placeholder-slate-400 focus:outline-hidden focus:border-amber-500 focus:ring-1 focus:ring-amber-500';
 const labelCls = 'block text-[11px] font-semibold text-slate-600 mb-1';
+
+const AutoTextarea: React.FC<React.TextareaHTMLAttributes<HTMLTextAreaElement>> = ({
+  className = '',
+  value,
+  onInput,
+  ...rest
+}) => {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const syncHeight = () => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight + 2}px`;
+  };
+  useEffect(() => {
+    const raf = requestAnimationFrame(syncHeight);
+    return () => cancelAnimationFrame(raf);
+  }, [value]);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => requestAnimationFrame(syncHeight));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return (
+    <textarea
+      ref={ref}
+      value={value}
+      onInput={(e) => {
+        syncHeight();
+        onInput?.(e);
+      }}
+      className={`${className} resize-none overflow-hidden`}
+      {...rest}
+    />
+  );
+};
+
+const animateReorder = (ids: string[], mutate: () => void) => {
+  if (typeof window === 'undefined' || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+    mutate();
+    return;
+  }
+  const before = new Map<string, number>();
+  for (const id of ids) {
+    const el = document.getElementById(id);
+    if (el) before.set(id, el.getBoundingClientRect().top);
+  }
+  mutate();
+  requestAnimationFrame(() => {
+    for (const id of ids) {
+      const prevTop = before.get(id);
+      const el = document.getElementById(id);
+      if (prevTop === undefined || !el) continue;
+      const deltaY = prevTop - el.getBoundingClientRect().top;
+      if (Math.abs(deltaY) < 1) continue;
+      el.style.transition = 'none';
+      el.style.transform = `translateY(${deltaY}px)`;
+      el.getBoundingClientRect();
+      el.style.transition = 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)';
+      el.style.transform = '';
+      window.setTimeout(() => {
+        el.style.transition = '';
+      }, 240);
+    }
+  });
+};
 
 const emptyDraft = () => ({
   label: '',
@@ -165,7 +234,7 @@ const SectionMeta: React.FC<{
     </div>
     <div>
       <label className={labelCls}>Descripción</label>
-      <textarea
+      <AutoTextarea
         className={`${inputCls} min-h-[60px]`}
         value={section.description ?? ''}
         onChange={(e) => onChange({ description: e.target.value })}
@@ -173,7 +242,7 @@ const SectionMeta: React.FC<{
     </div>
     <div>
       <label className={labelCls}>Texto de ayuda</label>
-      <textarea
+      <AutoTextarea
         className={`${inputCls} min-h-[48px]`}
         value={section.help_text ?? ''}
         onChange={(e) => onChange({ help_text: e.target.value })}
@@ -765,6 +834,8 @@ const QuestionEditor: React.FC<{
   const kind = kindOf(question);
   const fields = questionFields(question);
   const isLoop = kind === 'loop';
+  const isMultiField = kind === 'multi_field';
+  const hasFieldList = isLoop || isMultiField;
 
   // Preguntas Sí/No anteriores: candidatas a "padre" por defecto al crear un bucle.
   const parents = siblings.slice(0, index).filter((p) => kindOf(p) === 'boolean');
@@ -1050,7 +1121,7 @@ const QuestionEditor: React.FC<{
 
   // Para una pregunta simple, el enunciado es también el texto del campo.
   const setLabel = (label: string) => {
-    if (isLoop) return onChange({ ...question, label });
+    if (hasFieldList) return onChange({ ...question, label });
     onChange({
       ...question,
       label,
@@ -1067,7 +1138,11 @@ const QuestionEditor: React.FC<{
   };
 
   return (
-    <div id={`q-${question.id}`} className={`rounded-2xl border p-3.5 sm:p-4 space-y-3 ${highlighted ? 'ring-2 ring-rose-500 ' : ''}${isLoop ? 'bg-amber-50/40 border-amber-200 ml-2 sm:ml-4' : 'bg-white border-slate-200'}`}>
+    <div
+      id={`q-${question.id}`}
+      style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 280px' }}
+      className={`rounded-2xl border p-3.5 sm:p-4 space-y-3 ${highlighted ? 'ring-2 ring-rose-500 ' : ''}${isLoop ? 'bg-amber-50/40 border-amber-200 ml-2 sm:ml-4' : 'bg-white border-slate-200'}`}
+    >
       <div className="flex items-start gap-2.5 sm:gap-3">
         <div
           className={`min-w-9 h-9 px-2 rounded-xl flex items-center justify-center text-xs font-black shrink-0 ${
@@ -1080,7 +1155,7 @@ const QuestionEditor: React.FC<{
           <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_9.5rem] gap-2.5">
             <div className="min-w-0">
               <label className={labelCls}>Enunciado de la pregunta *</label>
-              <textarea
+              <AutoTextarea
                 className={`${inputCls} min-h-[56px]`}
                 value={question.label}
                 maxLength={255}
@@ -1114,8 +1189,9 @@ const QuestionEditor: React.FC<{
 
           <div>
             <label className={labelCls}>Texto de ayuda</label>
-            <input
-              className={inputCls}
+            <AutoTextarea
+              rows={1}
+              className={`${inputCls} min-h-[38px]`}
               value={question.help_text ?? ''}
               onChange={(e) => onChange({ ...question, help_text: e.target.value })}
               placeholder="Opcional"
@@ -1137,7 +1213,7 @@ const QuestionEditor: React.FC<{
             </div>
             <div>
               <label className={labelCls}>Guía de calificación</label>
-              <textarea
+              <AutoTextarea
                 className={`${inputCls} min-h-[48px]`}
                 maxLength={4096}
                 value={question.grading_guide ?? ''}
@@ -1147,7 +1223,7 @@ const QuestionEditor: React.FC<{
             </div>
           </div>
 
-          {!isLoop && kind !== 'share_info' && <FieldTypeExtras field={fields[0]} onChange={(u) => updateField(fields[0].id, u)} />}
+          {!hasFieldList && kind !== 'share_info' && <FieldTypeExtras field={fields[0]} onChange={(u) => updateField(fields[0].id, u)} />}
 
           {kind === 'share_info' && fields[1] && (
             <div className="space-y-2 rounded-xl border border-sky-200 bg-sky-50/50 p-3">
@@ -1440,10 +1516,10 @@ const QuestionEditor: React.FC<{
           </div>
           )}
 
-          {isLoop && (
+          {hasFieldList && (
             <div className="space-y-3">
 
-              {(loopRefs.length > 0 || sources.length > 0) && (
+              {isLoop && (loopRefs.length > 0 || sources.length > 0) && (
               <div className="p-3 rounded-xl bg-white border border-sky-200 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-[11px] font-bold text-sky-800">
@@ -1646,8 +1722,26 @@ const QuestionEditor: React.FC<{
               )}
 
               <div className="space-y-2">
+                {isLoop && (
+                  <div>
+                    <label className={labelCls}>Título de cada tarjeta (prefijo)</label>
+                    <input
+                      className={inputCls}
+                      value={question.card_template.label === 'Detalle' ? '' : question.card_template.label}
+                      maxLength={120}
+                      onChange={(e) =>
+                        onChange({
+                          ...question,
+                          card_template: { ...question.card_template, label: e.target.value },
+                        })
+                      }
+                      placeholder="Ej. Estrategia de innovación (se verá: Estrategia de innovación #1)"
+                    />
+                  </div>
+                )}
                 <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-700">
-                  <Repeat className="w-3.5 h-3.5" /> Campos de cada tarjeta (se repite por cada registro)
+                  <Repeat className="w-3.5 h-3.5" />{' '}
+                  {isLoop ? 'Campos de cada tarjeta (se repite por cada registro)' : 'Campos del grupo (se despliegan juntos, sin repetir)'}
                 </div>
                 {(() => {
                   const loopItems: Array<{ field: FormField; companion?: FormField; rawIndex: number }> = [];
@@ -1660,6 +1754,18 @@ const QuestionEditor: React.FC<{
                     }
                   }
                   const depSiblings = fields.filter((_, idx) => !isLoopShareInfoCompanion(fields, idx));
+                  const markedTitleFieldId = fields.find((x) => x.field_type_code === 'text' && x.is_card_title)?.id ?? null;
+
+                  const moveLoopItem = (itemIdx: number, dir: 'up' | 'down') => {
+                    const targetIdx = dir === 'up' ? itemIdx - 1 : itemIdx + 1;
+                    if (targetIdx < 0 || targetIdx >= loopItems.length) return;
+                    const blocks = loopItems.map((it) => (it.companion ? [it.field, it.companion] : [it.field]));
+                    [blocks[itemIdx], blocks[targetIdx]] = [blocks[targetIdx], blocks[itemIdx]];
+                    animateReorder(
+                      loopItems.map((it) => `loop-item-${it.field.id}`),
+                      () => setFields(blocks.flat())
+                    );
+                  };
 
                   const changeLoopItemKind = (
                     f: FormField,
@@ -1737,12 +1843,13 @@ const QuestionEditor: React.FC<{
                     const selectValue: LoopFieldKind = isShareInfo ? 'share_info' : f.field_type_code;
 
                     return (
-                      <div key={f.id} className="p-3 rounded-xl bg-white border border-slate-200 space-y-2">
+                      <div key={f.id} id={`loop-item-${f.id}`} className="p-3 rounded-xl bg-white border border-slate-200 space-y-2">
                         <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_8.5rem] xl:grid-cols-[minmax(0,1fr)_8.5rem_auto] gap-2 items-end">
                           <div>
                             <label className={labelCls}>Campo {fi + 1} *</label>
-                            <input
-                              className={inputCls}
+                            <AutoTextarea
+                              rows={1}
+                              className={`${inputCls} min-h-[38px]`}
                               value={f.label}
                               onChange={(e) => updateField(f.id, { label: e.target.value })}
                               placeholder={
@@ -1775,7 +1882,7 @@ const QuestionEditor: React.FC<{
                               />
                               Obligatorio
                             </label>
-                            {!isShareInfo && f.field_type_code === 'text' && (
+                            {isLoop && !isShareInfo && f.field_type_code === 'text' && (markedTitleFieldId === null || markedTitleFieldId === f.id) && (
                               <label className="flex items-center gap-1.5 text-[11px] text-slate-700 font-medium">
                                 <input
                                   type="checkbox"
@@ -1796,6 +1903,26 @@ const QuestionEditor: React.FC<{
                                 Título de tarjeta
                               </label>
                             )}
+                            <button
+                              type="button"
+                              disabled={fi === 0}
+                              onClick={() => moveLoopItem(fi, 'up')}
+                              className="p-1 text-slate-400 hover:text-slate-900 disabled:opacity-30"
+                              title="Subir campo"
+                              aria-label={`Subir campo ${fi + 1}`}
+                            >
+                              <ChevronUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={fi === loopItems.length - 1}
+                              onClick={() => moveLoopItem(fi, 'down')}
+                              className="p-1 text-slate-400 hover:text-slate-900 disabled:opacity-30"
+                              title="Bajar campo"
+                              aria-label={`Bajar campo ${fi + 1}`}
+                            >
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            </button>
                             {(f.dependencies?.length ?? 0) === 0 &&
                               openFieldDepId !== f.id &&
                               depSiblings.some(
@@ -1932,6 +2059,25 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({
   const [treeCollapsed, setTreeCollapsed] = useState(false);
   const [metaCollapsed, setMetaCollapsed] = useState(false);
   const [previewKey, setPreviewKey] = useState(0);
+  const [hasOpenedPreview, setHasOpenedPreview] = useState(false);
+  const [isDirty, setIsDirty] = useState(false);
+  const [saveTipOpen, setSaveTipOpen] = useState(false);
+  const saveTipRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!saveTipOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (!saveTipRef.current?.contains(e.target as Node)) setSaveTipOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSaveTipOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [saveTipOpen]);
   const [saveBanner, setSaveBanner] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [savePhase, setSavePhase] = useState<'saving' | 'reloading'>('saving');
@@ -1939,6 +2085,19 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({
   const savingRef = useRef(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [highlightId, setHighlightId] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ id: number; type: 'error' | 'success'; title: string; message: string } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const showToast = (type: 'error' | 'success', title: string, message: string) => {
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    const id = Date.now();
+    setToast({ id, type, title, message });
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast((curr) => (curr?.id === id ? null : curr));
+    }, type === 'error' ? 7000 : 4000);
+  };
+  useEffect(() => () => {
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+  }, []);
   const [fileTypes, setFileTypes] = useState<FileTypeInfo[]>([]);
   // Formulario tal como quedó guardado por última vez (permite seguir editando tras guardar).
   const [base, setBase] = useState<IIPForm | null>(null);
@@ -1982,6 +2141,7 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({
       };
       latestDraftRef.current = next;
       setDraft(next);
+      setIsDirty(false);
       setSaveBanner('Cambios guardados y sincronizados desde otra pestaña.');
       onSaved?.(savedForm);
     },
@@ -1989,12 +2149,33 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({
 
   const updateDraft = (updater: (prev: EditorDraftPayload) => EditorDraftPayload) => {
     setSaveBanner(null);
+    setIsDirty(true);
     setDraft((prev) => {
       const next = updater(prev);
       latestDraftRef.current = next;
       sync.broadcastDraft(next);
       return next;
     });
+  };
+
+  useEffect(() => {
+    if (viewMode === 'preview') setHasOpenedPreview(true);
+  }, [viewMode]);
+
+  useEffect(() => {
+    if (!isOpen || !isDirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [isOpen, isDirty]);
+
+  const handleRequestClose = () => {
+    if (isSaving) return;
+    if (isDirty && !confirm('Tiene cambios sin guardar en el formulario. ¿Seguro que desea salir sin guardar?')) return;
+    onClose();
   };
 
   useEffect(() => {
@@ -2026,7 +2207,11 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({
       latestDraftRef.current = next;
       setDraft(next);
     }
-    setSel(ALL_SELECTION);
+    const totalQs = (initialForm?.sections ?? []).reduce(
+      (n, c) => n + getVariables(c).reduce((vn, v) => vn + getIndicators(v).reduce((iq, ind) => iq + (ind.questions?.length ?? 0), 0), 0),
+      0
+    );
+    setSel(totalQs > 15 ? { c: 0, v: 0, i: null, qId: null } : ALL_SELECTION);
     setErrorMsg(null);
     setSaveBanner(null);
     setInitialized(true);
@@ -2073,8 +2258,9 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({
       }) as IIPForm,
     [base, draft, resolvedKey]
   );
-  const compiledPreviewForm = useMemo(() => normalizeCodes(draftForm), [draftForm]);
-  const checkItems = useMemo(() => analyzeFormConfig(draftForm), [draftForm]);
+  const deferredDraftForm = useDeferredValue(draftForm);
+  const compiledPreviewForm = useMemo(() => (viewMode === 'preview' ? normalizeCodes(draftForm) : draftForm), [draftForm, viewMode]);
+  const checkItems = useMemo(() => analyzeFormConfig(deferredDraftForm), [deferredDraftForm]);
   const errorChecks = useMemo(() => checkItems.filter((x) => x.severity === 'error'), [checkItems]);
   const warningChecks = useMemo(() => checkItems.filter((x) => x.severity === 'warning'), [checkItems]);
   const total = useMemo(() => formWeight(draftForm), [draftForm]);
@@ -2236,12 +2422,32 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({
   const handleSave = async () => {
     if (savingRef.current || sync.remoteSaving) return;
     if (!draft.label.trim()) {
+      const msg = 'El nombre del formulario es obligatorio.';
       setViewMode('edit');
-      return setErrorMsg('El nombre del formulario es obligatorio.');
+      setMetaCollapsed(false);
+      setHighlightId('meta-label');
+      setErrorMsg(msg);
+      showToast('error', 'No se pudo guardar', msg);
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() =>
+          document.getElementById('meta-label-input')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        )
+      );
+      return;
     }
     if (!draft.code.trim()) {
+      const msg = 'El código del formulario es obligatorio.';
       setViewMode('edit');
-      return setErrorMsg('El código del formulario es obligatorio.');
+      setMetaCollapsed(false);
+      setHighlightId('meta-code');
+      setErrorMsg(msg);
+      showToast('error', 'No se pudo guardar', msg);
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() =>
+          document.getElementById('meta-code-input')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        )
+      );
+      return;
     }
 
     const compiled = normalizeCodes({
@@ -2259,17 +2465,29 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({
 
     const issue = findFormIssue(compiled);
     if (issue) {
-      // Llevar al admin al lugar exacto del problema; un texto pequeño abajo pasa desapercibido.
+      // Llevar al admin al lugar exacto del problema y avisar con notificación flotante.
+      const targetHighlight =
+        issue.questionId ??
+        (issue.i !== null && issue.v !== null && issue.c !== null
+          ? `ind-${issue.c}-${issue.v}-${issue.i}`
+          : issue.v !== null && issue.c !== null
+            ? `var-${issue.c}-${issue.v}`
+            : issue.c !== null
+              ? `comp-${issue.c}`
+              : null);
+      const scrollTargetId = issue.questionId ? `q-${issue.questionId}` : targetHighlight;
       setViewMode('edit');
       setSel({ c: issue.c, v: issue.v, i: issue.i, qId: null });
-      setHighlightId(issue.questionId ?? null);
+      setHighlightId(targetHighlight);
       setErrorMsg(issue.message);
-      requestAnimationFrame(() =>
+      showToast('error', 'No se pudo guardar', issue.message);
+      if (scrollTargetId) {
         requestAnimationFrame(() =>
-          document.getElementById(`q-${issue.questionId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-        )
-      );
-      if (!asPage) alert(`No se pudo guardar:\n${issue.message}`);
+          requestAnimationFrame(() =>
+            document.getElementById(scrollTargetId)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+          )
+        );
+      }
       return;
     }
     setHighlightId(null);
@@ -2295,6 +2513,7 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({
       };
       latestDraftRef.current = syncedDraft;
       setDraft(syncedDraft);
+      setIsDirty(false);
       sync.broadcastSaved(saved);
       onSaved?.(saved);
 
@@ -2303,6 +2522,7 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({
         setIsSaving(false);
         sync.broadcastSaving(false);
         setSaveBanner('Formulario guardado y sincronizado con el servidor.');
+        showToast('success', 'Cambios guardados', 'Formulario guardado y sincronizado con el servidor.');
         return;
       }
 
@@ -2314,10 +2534,10 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({
     } catch (err: any) {
       const message = err?.message || 'Error al guardar el formulario.';
       setErrorMsg(message);
+      showToast('error', 'No se pudo guardar', message);
       savingRef.current = false;
       setIsSaving(false);
       sync.broadcastSaving(false);
-      if (!asPage) alert(`No se pudo guardar:\n${message}`);
     }
   };
 
@@ -2359,7 +2579,7 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({
               <button
                 type="button"
                 disabled={isSaving}
-                onClick={onClose}
+                onClick={handleRequestClose}
                 title="Volver a Formularios"
                 aria-label="Volver a Formularios"
                 className="inline-flex items-center gap-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 px-2.5 sm:px-3 py-2 text-xs font-bold text-slate-200 disabled:opacity-50 shrink-0"
@@ -2368,7 +2588,7 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({
                 <span className="hidden xl:inline">Formularios</span>
               </button>
             )}
-            <div className="w-8 h-8 xl:w-9 xl:h-9 rounded-xl bg-amber-500 text-slate-950 flex items-center justify-center shrink-0">
+            <div className="hidden sm:flex w-8 h-8 xl:w-9 xl:h-9 rounded-xl bg-amber-500 text-slate-950 items-center justify-center shrink-0">
               <FileText className="w-4 h-4" />
             </div>
             <div className="min-w-0">
@@ -2376,7 +2596,7 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({
                 <h2 className="font-bold text-sm sm:text-base leading-tight truncate">
                   {draft.label.trim() || (base ? 'Editar formulario' : 'Nuevo formulario')}
                 </h2>
-                <span className="px-2 py-0.5 rounded bg-slate-800 text-amber-300 font-mono text-[10px] font-bold">
+                <span className="hidden sm:inline px-2 py-0.5 rounded bg-slate-800 text-amber-300 font-mono text-[10px] font-bold">
                   {draft.code.trim().toUpperCase() || 'BORRADOR'}
                 </span>
               </div>
@@ -2386,29 +2606,35 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 ml-auto shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 ml-auto shrink-0 max-w-full">
             <div role="tablist" aria-label="Modo del editor" className="inline-flex rounded-xl bg-slate-800 p-1 gap-1">
               <button
                 type="button"
                 role="tab"
+                title="Edición"
+                aria-label="Edición"
                 aria-selected={viewMode === 'edit'}
                 onClick={() => setViewMode('edit')}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 xl:px-3 py-1.5 text-xs font-bold transition-colors ${
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2 sm:px-2.5 xl:px-3 py-1.5 text-xs font-bold transition-colors ${
                   viewMode === 'edit' ? 'bg-amber-500 text-slate-950' : 'text-slate-300 hover:text-white'
                 }`}
               >
-                <Pencil className="w-3.5 h-3.5" /> Edición
+                <Pencil className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Edición</span>
               </button>
               <button
                 type="button"
                 role="tab"
+                title="Chequeo"
+                aria-label="Chequeo"
                 aria-selected={viewMode === 'check'}
                 onClick={() => setViewMode('check')}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 xl:px-3 py-1.5 text-xs font-bold transition-colors ${
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2 sm:px-2.5 xl:px-3 py-1.5 text-xs font-bold transition-colors ${
                   viewMode === 'check' ? 'bg-amber-500 text-slate-950' : 'text-slate-300 hover:text-white'
                 }`}
               >
-                <ShieldCheck className="w-3.5 h-3.5" /> Chequeo
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Chequeo</span>
                 {checkItems.length > 0 && (
                   <span
                     className={`rounded-full px-1.5 py-0.5 text-[10px] font-mono ${
@@ -2424,13 +2650,16 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({
               <button
                 type="button"
                 role="tab"
+                title="Vista previa"
+                aria-label="Vista previa"
                 aria-selected={viewMode === 'preview'}
                 onClick={() => setViewMode('preview')}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 xl:px-3 py-1.5 text-xs font-bold transition-colors ${
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2 sm:px-2.5 xl:px-3 py-1.5 text-xs font-bold transition-colors ${
                   viewMode === 'preview' ? 'bg-amber-500 text-slate-950' : 'text-slate-300 hover:text-white'
                 }`}
               >
-                <Eye className="w-3.5 h-3.5" /> Vista previa
+                <Eye className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Vista previa</span>
               </button>
             </div>
 
@@ -2439,34 +2668,87 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({
                 type="button"
                 onClick={() => setPreviewKey((k) => k + 1)}
                 title="Reiniciar prueba"
-                className="inline-flex items-center gap-1 rounded-xl bg-slate-800 hover:bg-slate-700 px-3 py-2 text-xs font-bold text-amber-300"
+                aria-label="Reiniciar prueba"
+                className="inline-flex items-center gap-1 rounded-xl bg-slate-800 hover:bg-slate-700 px-2.5 sm:px-3 py-2 text-xs font-bold text-amber-300"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
+                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
                 <span className="hidden xl:inline">Reiniciar prueba</span>
               </button>
             )}
+
+            {(isDirty || base?.updated_at) && (() => {
+              const lastSavedText = formatDate(base?.updated_at);
+              const lastSavedTime = formatShortSavedAt(base?.updated_at);
+              const saveTipText = isDirty
+                ? lastSavedText
+                  ? `Cambios sin guardar · Último guardado: ${lastSavedText}`
+                  : 'Cambios sin guardar · Aún no guardado en el servidor'
+                : `Guardado · Último guardado: ${lastSavedText}`;
+              return (
+                <div ref={saveTipRef} className="relative shrink-0">
+                  <button
+                    type="button"
+                    data-testid="header-save-state"
+                    onClick={() => setSaveTipOpen((o) => !o)}
+                    aria-expanded={saveTipOpen}
+                    title={saveTipText}
+                    aria-label={saveTipText}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[11px] font-bold transition-colors ${
+                      isDirty
+                        ? 'bg-amber-500/20 border-amber-400/40 text-amber-200 hover:bg-amber-500/30'
+                        : 'bg-emerald-500/15 border-emerald-400/30 text-emerald-200 hover:bg-emerald-500/25'
+                    }`}
+                  >
+                    <span
+                      className={`w-2 h-2 rounded-full ${isDirty ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400'}`}
+                      aria-hidden="true"
+                    />
+                    <span className="hidden md:inline">
+                      {isDirty ? `Sin guardar${lastSavedTime ? ` (${lastSavedTime})` : ''}` : `Guardado${lastSavedTime ? ` ${lastSavedTime}` : ''}`}
+                    </span>
+                    {lastSavedTime && <span className="md:hidden font-mono text-[10px]">{lastSavedTime}</span>}
+                  </button>
+                  {saveTipOpen && (
+                    <div
+                      role="status"
+                      data-testid="header-save-popover"
+                      className="absolute right-0 top-full mt-2 z-50 w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-[11px] text-slate-100 shadow-xl space-y-0.5"
+                    >
+                      <div className={`font-bold ${isDirty ? 'text-amber-300' : 'text-emerald-300'}`}>
+                        {isDirty ? 'Cambios sin guardar' : 'Formulario guardado'}
+                      </div>
+                      <div className="text-slate-300">
+                        {lastSavedText ? `Último guardado: ${lastSavedText}` : 'Aún no guardado en el servidor'}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {asPage ? (
               <button
                 type="button"
                 onClick={handleSave}
                 disabled={isSaving || sync.remoteSaving}
-                className="px-3.5 xl:px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold rounded-xl inline-flex items-center gap-1.5 disabled:opacity-50"
+                title="Guardar formulario"
+                aria-label="Guardar formulario"
+                className="px-2.5 sm:px-3.5 xl:px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold rounded-xl inline-flex items-center gap-1.5 disabled:opacity-50"
               >
-                <Check className="w-4 h-4" />
+                <Check className="w-4 h-4 shrink-0" />
                 {sync.remoteSaving ? (
-                  'Guardando en otra pestaña…'
+                  <span className="hidden sm:inline">Guardando en otra pestaña…</span>
                 ) : isSaving ? (
-                  'Guardando…'
+                  <span className="hidden sm:inline">Guardando…</span>
                 ) : (
                   <>
                     <span className="hidden xl:inline">Guardar formulario</span>
-                    <span className="xl:hidden">Guardar</span>
+                    <span className="hidden sm:inline xl:hidden">Guardar</span>
                   </>
                 )}
               </button>
             ) : (
-              <button disabled={isSaving} onClick={onClose} className="p-2 text-slate-400 hover:text-white hover:bg-slate-800 rounded-xl">
+              <button disabled={isSaving} onClick={handleRequestClose} className="p-2 text-slate-400 hover:text-white hover:bg-slate-800 rounded-xl">
                 <X className="w-5 h-5" />
               </button>
             )}
@@ -2480,8 +2762,8 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({
           </div>
         )}
 
-        {viewMode === 'preview' ? (
-          <div className="flex-1 bg-iip-bg">
+        {hasOpenedPreview && (
+          <div className={viewMode === 'preview' ? 'flex-1 bg-iip-bg' : 'hidden'}>
             <FormSubmissionProvider key={`prev-${previewKey}-${draftForm.id}`} previewForm={compiledPreviewForm}>
               <GuidedDiagnostic
                 assignment={previewAssignment}
@@ -2493,7 +2775,9 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({
               />
             </FormSubmissionProvider>
           </div>
-        ) : viewMode === 'check' ? (
+        )}
+
+        {viewMode === 'check' ? (
           <div className="flex-1 p-5 sm:p-8 max-w-4xl mx-auto w-full space-y-6">
             <div className="rounded-2xl border border-slate-200 bg-white p-6 space-y-2 shadow-xs">
               <h3 className="text-lg font-extrabold text-slate-900">Chequeo ampliado de configuración</h3>
@@ -2561,7 +2845,7 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({
               </div>
             )}
           </div>
-        ) : (
+        ) : viewMode === 'edit' ? (
         <>
         {/* Datos generales */}
         <div className="px-4 xl:px-6 py-2.5 border-b border-slate-200 bg-slate-50 space-y-2.5">
@@ -2586,17 +2870,30 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({
           {!metaCollapsed && (
             <div className="grid grid-cols-2 lg:grid-cols-12 gap-2.5">
               <div className="col-span-2 lg:col-span-5">
-                <label className={labelCls}>Nombre del formulario *</label>
-                <input className={inputCls} value={draft.label} maxLength={255} onChange={(e) => updateDraft((d) => ({ ...d, label: e.target.value }))} />
+                <label htmlFor="meta-label-input" className={labelCls}>Nombre del formulario *</label>
+                <input
+                  id="meta-label-input"
+                  className={`${inputCls} ${highlightId === 'meta-label' ? 'ring-2 ring-rose-500 border-rose-500 bg-rose-50/40' : ''}`}
+                  value={draft.label}
+                  maxLength={255}
+                  onChange={(e) => {
+                    if (highlightId === 'meta-label') { setHighlightId(null); setErrorMsg(null); }
+                    updateDraft((d) => ({ ...d, label: e.target.value }));
+                  }}
+                />
               </div>
               <div className="col-span-2 sm:col-span-1 lg:col-span-3">
-                <label className={labelCls}>Código *</label>
+                <label htmlFor="meta-code-input" className={labelCls}>Código *</label>
                 <input
-                  className={`${inputCls} font-mono`}
+                  id="meta-code-input"
+                  className={`${inputCls} font-mono ${highlightId === 'meta-code' ? 'ring-2 ring-rose-500 border-rose-500 bg-rose-50/40' : ''}`}
                   value={draft.code}
                   maxLength={50}
                   disabled={!!base?.is_synced_to_backend}
-                  onChange={(e) => updateDraft((d) => ({ ...d, code: e.target.value.toUpperCase() }))}
+                  onChange={(e) => {
+                    if (highlightId === 'meta-code') { setHighlightId(null); setErrorMsg(null); }
+                    updateDraft((d) => ({ ...d, code: e.target.value.toUpperCase() }));
+                  }}
                 />
               </div>
               <div className="col-span-1 lg:col-span-2">
@@ -2609,7 +2906,12 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({
               </div>
               <div className="col-span-2 lg:col-span-12">
                 <label className={labelCls}>Descripción</label>
-                <input className={inputCls} value={draft.description} onChange={(e) => updateDraft((d) => ({ ...d, description: e.target.value }))} />
+                <AutoTextarea
+                  rows={1}
+                  className={`${inputCls} min-h-[38px]`}
+                  value={draft.description}
+                  onChange={(e) => updateDraft((d) => ({ ...d, description: e.target.value }))}
+                />
               </div>
             </div>
           )}
@@ -2623,7 +2925,7 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({
         >
           <div className="font-bold">
             Pesos de las preguntas: <span className="font-mono">{formatWeight(total)}</span> / {TARGET_WEIGHT}
-            {!complete && <span className="font-normal"> — deben sumar exactamente {TARGET_WEIGHT} para poder guardar.</span>}
+            {!complete && <span className="font-normal"> — puede guardar su avance, pero deben sumar exactamente {TARGET_WEIGHT} antes de habilitar o cerrar el formulario.</span>}
           </div>
           <div className="flex items-center gap-2 sm:ml-auto">
             <button
@@ -3041,7 +3343,13 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({
                     : [];
 
               return (
-                <section key={c.id} className="rounded-2xl border border-slate-200 bg-white p-3 xl:p-4 space-y-4 shadow-2xs">
+                <section
+                  key={c.id}
+                  id={`comp-${ci}`}
+                  className={`rounded-2xl border bg-white p-3 xl:p-4 space-y-4 shadow-2xs ${
+                    highlightId === `comp-${ci}` ? 'border-rose-500 ring-2 ring-rose-500/40' : 'border-slate-200'
+                  }`}
+                >
                   {safeV === null && (
                     <div className="space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3067,10 +3375,13 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({
                     return (
                       <div
                         key={v.id}
+                        id={`var-${ci}-${vi}`}
                         className={
                           safeV === null
-                            ? 'rounded-xl border border-slate-200 bg-slate-50/50 p-2.5 xl:p-3.5 space-y-4'
-                            : 'space-y-4'
+                            ? `rounded-xl border bg-slate-50/50 p-2.5 xl:p-3.5 space-y-4 ${
+                                highlightId === `var-${ci}-${vi}` ? 'border-rose-500 ring-2 ring-rose-500/40' : 'border-slate-200'
+                              }`
+                            : `space-y-4 ${highlightId === `var-${ci}-${vi}` ? 'rounded-xl p-2 ring-2 ring-rose-500/40' : ''}`
                         }
                       >
                         {safeI === null && (
@@ -3109,10 +3420,13 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({
                           return (
                             <div
                               key={ind.id}
+                              id={`ind-${ci}-${vi}-${ii}`}
                               className={
                                 safeI === null
-                                  ? 'rounded-xl border border-slate-200 bg-white p-2.5 xl:p-3.5 space-y-3'
-                                  : 'space-y-3'
+                                  ? `rounded-xl border bg-white p-2.5 xl:p-3.5 space-y-3 ${
+                                      highlightId === `ind-${ci}-${vi}-${ii}` ? 'border-rose-500 ring-2 ring-rose-500/40' : 'border-slate-200'
+                                    }`
+                                  : `space-y-3 ${highlightId === `ind-${ci}-${vi}-${ii}` ? 'rounded-xl p-2 ring-2 ring-rose-500/40' : ''}`
                               }
                             >
                               {safeQId === null && (
@@ -3155,7 +3469,12 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({
                                     total={indQs.length}
                                     sources={kindOf(q) === 'loop' ? sourceCandidates(draftForm, q) : []}
                                     onChange={(next) => patchQuestionsAt(ci, vi, ii, (qs) => void (qs[qi] = next))}
-                                    onMove={(dir) => patchQuestionsAt(ci, vi, ii, (qs) => void move(qs, qi, dir))}
+                                    onMove={(dir) =>
+                                      animateReorder(
+                                        indQs.map((x) => `q-${x.id}`),
+                                        () => patchQuestionsAt(ci, vi, ii, (qs) => void move(qs, qi, dir))
+                                      )
+                                    }
                                     onRemove={() => {
                                       if (indQs.length <= 1) return alert('El indicador necesita al menos una pregunta.');
                                       patchQuestionsAt(ci, vi, ii, (qs) => {
@@ -3211,38 +3530,40 @@ export const FormBuilderModal: React.FC<FormBuilderModalProps> = ({
           </div>
         </div>
 
-        {/* Footer */}
-        <div className="px-6 py-4 border-t border-slate-200 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="min-h-[1.25rem] space-y-1">
-            <div className="text-[11px] text-slate-500">
-              {formatDate(base?.updated_at)
-                ? `Última actualización: ${formatDate(base?.updated_at)}`
-                : 'Última actualización: aún no se ha guardado en el servidor'}
-            </div>
-            {errorMsg && (
-              <div className="flex items-start gap-1.5 text-xs text-rose-700">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>{errorMsg}</span>
-              </div>
-            )}
-          </div>
-          <div className="flex items-center gap-2 justify-end">
-            <button disabled={isSaving} onClick={onClose} className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl">
-              {asPage ? 'Volver a formularios' : 'Cancelar'}
-            </button>
-            <button
-              onClick={handleSave}
-              disabled={isSaving || sync.remoteSaving}
-              className="px-5 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold rounded-xl flex items-center gap-1.5 disabled:opacity-50"
-            >
-              <Check className="w-4 h-4" />
-              {sync.remoteSaving ? 'Guardando en otra pestaña…' : isSaving ? 'Guardando…' : 'Guardar formulario'}
-            </button>
-          </div>
-        </div>
         </>
-        )}
+        ) : null}
       </div>
+
+      {toast && (
+        <div
+          role={toast.type === 'error' ? 'alert' : 'status'}
+          aria-live={toast.type === 'error' ? 'assertive' : 'polite'}
+          data-testid="editor-toast"
+          className={`fixed bottom-5 right-5 z-50 w-[min(24rem,calc(100vw-2rem))] rounded-2xl border p-4 shadow-xl flex items-start gap-3 ${
+            toast.type === 'error'
+              ? 'border-rose-300 bg-rose-50 text-rose-950'
+              : 'border-emerald-300 bg-emerald-50 text-emerald-950'
+          }`}
+        >
+          {toast.type === 'error' ? (
+            <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+          ) : (
+            <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+          )}
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="text-xs font-extrabold">{toast.title}</div>
+            <div className="text-xs leading-relaxed break-words">{toast.message}</div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            aria-label="Cerrar notificación"
+            className="rounded-lg p-1 opacity-70 hover:opacity-100 shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
     </div>
     </FileTypesCtx.Provider>
   );

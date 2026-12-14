@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertCircle, ArrowLeft, ArrowRight, CheckCircle2, Clock, Loader2, RefreshCw, Save } from 'lucide-react';
+import { formatShortSavedAt } from '../../../utils/formTree';
 import { IipProgress } from './ProgressBar';
 
 interface Props {
@@ -18,7 +19,7 @@ interface Props {
   onSave: () => void;
 }
 
-const time = (d: Date) => d.toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' });
+const time = (d: Date) => formatShortSavedAt(d) ?? '';
 
 export const WizardFooter: React.FC<Props> = ({
   position,
@@ -42,7 +43,9 @@ export const WizardFooter: React.FC<Props> = ({
       : isSaving
         ? 'Guardando borrador…'
         : hasUnsavedChanges
-          ? 'Cambios sin guardar'
+          ? savedAt
+            ? `Cambios sin guardar · Último guardado a las ${time(savedAt)}`
+            : 'Cambios sin guardar'
           : savedAt
             ? `Borrador guardado a las ${time(savedAt)}`
             : '';
@@ -92,8 +95,12 @@ export const WizardFooter: React.FC<Props> = ({
                   <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Guardando…
                 </span>
               ) : hasUnsavedChanges ? (
-                <span className="flex items-center gap-1 font-semibold text-amber-700">
-                  <Clock className="h-4 w-4 shrink-0" aria-hidden="true" /> Sin guardar
+                <span
+                  className="flex items-center gap-1 font-semibold text-amber-700"
+                  title={savedAt ? `Cambios sin guardar · Último guardado: ${time(savedAt)}` : 'Cambios sin guardar'}
+                >
+                  <Clock className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>Sin guardar{savedAt ? ` (${time(savedAt)})` : ''}</span>
                 </span>
               ) : savedAt ? (
                 <span className="flex items-center gap-1 font-semibold text-iip-green">
