@@ -21,7 +21,11 @@ from domain.services.errors import (  # noqa: E402
 from domain.services.forms import FormService  # noqa: E402
 from domain.services.submissions import SubmissionService  # noqa: E402
 from schemas.forms import (  # noqa: E402
+    CreateCardTemplateRequest,
+    CreateFieldGroupRequest,
+    CreateFieldRequest,
     CreateQuestionRequest,
+    FieldDependencyRequest,
     QuestionDependencyRequest,
     QuestionLoopReferenceRequest,
 )
@@ -326,6 +330,97 @@ class TestSubmissionValidation(unittest.IsolatedAsyncioTestCase):
 
         with self.assertRaises(SubmissionInvalidError):
             await svc._validate_links(uow, form_id, [], as_draft=False)
+
+    async def test_local_loop_field_dependency_valid(self) -> None:
+        svc = FormService()
+        uow = MagicMock()
+        uow.session = MagicMock()
+        uow.relational_operators.get_by_code = AsyncMock(return_value=SimpleNamespace(id=uuid4(), code="eq"))
+
+        f1 = _make_choice_field("f1", "boolean", [])
+        f2 = _make_choice_field("f2", "text", [])
+        q_loop = _make_loop_q("Q_LOOP", fields=[f1, f2])
+
+        req_f1 = CreateFieldRequest(code="f1", label="Tiene soporte", field_type_code="boolean")
+        req_f2 = CreateFieldRequest(
+            code="f2",
+            label="Detalle",
+            field_type_code="text",
+            dependencies=[FieldDependencyRequest(depends_on_field_code="f1", expected_value=True)],
+        )
+        req_loop = CreateQuestionRequest(
+            code="Q_LOOP",
+            label="Bucle",
+            is_loop=True,
+            card_template=CreateCardTemplateRequest(
+                code="ct",
+                label="ct",
+                field_groups=[CreateFieldGroupRequest(code="fg", label="fg", fields=[req_f1, req_f2])],
+            ),
+        )
+        await svc._create_dependencies(uow, [(req_loop, q_loop, {"Q_LOOP": q_loop})], all_built=[(q_loop, req_loop)])
+        self.assertEqual(uow.session.add.call_count, 1)
+
+    async def test_local_loop_field_dependency_external_rejected(self) -> None:
+        svc = FormService()
+        uow = MagicMock()
+        uow.session = MagicMock()
+        uow.relational_operators.get_by_code = AsyncMock(return_value=SimpleNamespace(id=uuid4(), code="eq"))
+
+        f1 = _make_choice_field("f1", "text", [])
+        q_loop = _make_loop_q("Q_LOOP", fields=[f1])
+        req_f1 = CreateFieldRequest(
+            code="f1",
+            label="Detalle",
+            field_type_code="text",
+            dependencies=[FieldDependencyRequest(depends_on_field_code="f_external", expected_value=True)],
+        )
+        req_loop = CreateQuestionRequest(
+            code="Q_LOOP",
+            label="Bucle",
+            is_loop=True,
+            card_template=CreateCardTemplateRequest(
+                code="ct",
+                label="ct",
+                field_groups=[CreateFieldGroupRequest(code="fg", label="fg", fields=[req_f1])],
+            ),
+        )
+        with self.assertRaises(QuestionDependencyError):
+            await svc._create_dependencies(uow, [(req_loop, q_loop, {"Q_LOOP": q_loop})], all_built=[(q_loop, req_loop)])
+
+    async def test_local_loop_field_dependency_cycle_rejected(self) -> None:
+        svc = FormService()
+        uow = MagicMock()
+        uow.session = MagicMock()
+        uow.relational_operators.get_by_code = AsyncMock(return_value=SimpleNamespace(id=uuid4(), code="eq"))
+
+        f1 = _make_choice_field("f1", "single_choice", ["A"])
+        f2 = _make_choice_field("f2", "single_choice", ["B"])
+        q_loop = _make_loop_q("Q_LOOP", fields=[f1, f2])
+        req_f1 = CreateFieldRequest(
+            code="f1",
+            label="F1",
+            field_type_code="single_choice",
+            dependencies=[FieldDependencyRequest(depends_on_field_code="f2", expected_value="B")],
+        )
+        req_f2 = CreateFieldRequest(
+            code="f2",
+            label="F2",
+            field_type_code="single_choice",
+            dependencies=[FieldDependencyRequest(depends_on_field_code="f1", expected_value="A")],
+        )
+        req_loop = CreateQuestionRequest(
+            code="Q_LOOP",
+            label="Bucle",
+            is_loop=True,
+            card_template=CreateCardTemplateRequest(
+                code="ct",
+                label="ct",
+                field_groups=[CreateFieldGroupRequest(code="fg", label="fg", fields=[req_f1, req_f2])],
+            ),
+        )
+        with self.assertRaises(QuestionDependencyError):
+            await svc._create_dependencies(uow, [(req_loop, q_loop, {"Q_LOOP": q_loop})], all_built=[(q_loop, req_loop)])
 
 
 if __name__ == "__main__":

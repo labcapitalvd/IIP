@@ -237,7 +237,16 @@ export interface FormField {
   max_value?: number;
   max_choices?: number | null;
   is_card_title?: boolean;
+  dependency_mode?: 'AND' | 'OR';
+  dependencies?: FieldDependency[];
   choices?: FieldChoice[];
+}
+
+export interface FieldDependency {
+  /** id del campo padre dentro del mismo bucle. */
+  field_id: string;
+  operator_code?: string;
+  value: boolean | string | string[];
 }
 
 export interface FieldGroup {
@@ -437,6 +446,12 @@ export interface FieldChoiceTree {
   display_order: number;
 }
 
+export interface FieldDependencyTree {
+  field_id: string;
+  operator_code?: string;
+  expected_value: boolean | string | string[];
+}
+
 export interface FieldTree {
   id: string;
   code: string;
@@ -453,6 +468,8 @@ export interface FieldTree {
   max_value?: number | null;
   max_choices?: number | null;
   is_card_title?: boolean;
+  dependency_mode?: 'AND' | 'OR';
+  dependencies?: FieldDependencyTree[];
   field_choices: FieldChoiceTree[];
 }
 

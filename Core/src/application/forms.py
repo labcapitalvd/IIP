@@ -10,6 +10,7 @@ from schemas.forms import (
     CreateFormRequest,
     ResponseCardTemplateTree,
     ResponseFieldChoiceTree,
+    ResponseFieldDependency,
     ResponseFieldGroupTree,
     ResponseFieldTree,
     ResponseFileType,
@@ -164,11 +165,14 @@ def _section_tree(sections: list[Section]) -> list[ResponseSectionTree]:
     def question_tree(q: Question) -> ResponseQuestionTree:
         ct = q.card_template
         fields = [f for g in ct.field_groups for f in g.fields] if ct else []
+        own_field_ids = {f.id for f in fields}
         seen_deps: set[tuple] = set()
         deps_list: list[ResponseQuestionDependency] = []
         for f in fields:
             for d in f.dependencies_triggered_by_others:
                 if d.depends_on_field_id not in question_of_field:
+                    continue
+                if d.depends_on_field_id in own_field_ids:
                     continue
                 op_code = d.operator_type.code if d.operator_type else "eq"
                 raw_val = (d.expected_value or {}).get("value", True)
@@ -225,7 +229,7 @@ def _section_tree(sections: list[Section]) -> list[ResponseSectionTree]:
                         label=g.label,
                         description=g.description,
                         display_order=g.display_order,
-                        fields=[field_tree(f) for f in _by_order(g.fields)],
+                        fields=[field_tree(f, own_field_ids) for f in _by_order(g.fields)],
                     )
                     for g in _by_order(ct.field_groups)
                 ],
@@ -234,10 +238,30 @@ def _section_tree(sections: list[Section]) -> list[ResponseSectionTree]:
             else None,
         )
 
-    def field_tree(f) -> ResponseFieldTree:
+    def field_tree(f, own_field_ids: set | None = None) -> ResponseFieldTree:
         rules = {r.rule.code: r.rule_value for r in f.field_rules if r.rule}
         max_size = rules.get("max_file_size")
         max_files = rules.get("max_files")
+        local_deps: list[ResponseFieldDependency] = []
+        if own_field_ids:
+            seen_local: set[tuple] = set()
+            for d in f.dependencies_triggered_by_others:
+                if d.depends_on_field_id not in own_field_ids:
+                    continue
+                op_code = d.operator_type.code if d.operator_type else "eq"
+                raw_val = (d.expected_value or {}).get("value", True)
+                key = (d.depends_on_field_id, op_code, str(raw_val))
+                if key in seen_local:
+                    continue
+                seen_local.add(key)
+                local_deps.append(
+                    ResponseFieldDependency(
+                        field_id=d.depends_on_field_id,
+                        operator_code=op_code,
+                        expected_value=raw_val,
+                    )
+                )
+        raw_fmode = getattr(f, "dependency_mode", "AND")
         return ResponseFieldTree(
             id=f.id,
             code=f.code,
@@ -254,6 +278,8 @@ def _section_tree(sections: list[Section]) -> list[ResponseSectionTree]:
             max_value=_decimal_or_none(rules.get("max_value")),
             max_choices=f.max_choices,
             is_card_title=bool(getattr(f, "is_card_title", False)),
+            dependency_mode=raw_fmode if raw_fmode in ("AND", "OR") else "AND",
+            dependencies=local_deps,
             field_choices=[
                 ResponseFieldChoiceTree(
                     id=c.id,

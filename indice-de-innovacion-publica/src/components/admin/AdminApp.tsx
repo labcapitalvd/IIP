@@ -1,8 +1,9 @@
 import React from 'react';
-import { ROUTES, navigate } from '../../utils/router';
+import { ROUTES, navigate, parseFormEditorRoute } from '../../utils/router';
 import { useAuth } from '../../context/AuthContext';
 import { useApp } from '../../context/AppContext';
 import { FormsManager } from './FormsManager';
+import { FormEditorPage } from './FormEditorPage';
 import { EntityUsersManager } from './EntityUsersManager';
 import { FormAssignmentsManager } from './FormAssignmentsManager';
 import { SubmissionsMonitor } from './SubmissionsMonitor';
@@ -53,6 +54,10 @@ export const adminTabFromPath = (pathname: string): AdminTab | null =>
 export const AdminApp: React.FC<{ pathname: string }> = ({ pathname }) => {
   const { user, logout } = useAuth();
   const { setActiveFormById } = useApp();
+  const editorRoute = parseFormEditorRoute(pathname);
+  if (editorRoute) {
+    return <FormEditorPage route={editorRoute} />;
+  }
   const tab = adminTabFromPath(pathname) ?? 'forms';
   const setTab = (t: AdminTab) => navigate(ROUTES.admin[t]);
   // /admin/monitor-radicados/<formulario>/<entidad> → pantalla de inspección

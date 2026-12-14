@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, FileText, Loader2 } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Eye, FileText, Loader2, X } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 import { useApp } from '../../../context/AppContext';
 import { useFormSubmission } from '../../../context/FormSubmissionContext';
 import { coreService } from '../../../services/coreService';
-import { EntityAssignment } from '../../../types';
+import { EntityAssignment, IIPForm } from '../../../types';
 import { allQuestions } from '../../../utils/formTree';
 import { buildIndicatorRefs, progressOf, validateIndicator } from '../../../utils/guidedForm';
 import { SubmissionReviewModal } from '../SubmissionReviewModal';
@@ -27,6 +27,10 @@ interface Props {
   onSelectionSaved: (assignmentId: string, ids: string[]) => void;
   /** Cambió el avance en el servidor (borrador guardado o formulario enviado). */
   onProgressChanged: () => void;
+  /** Modo prueba en memoria desde el diseñador (HU-42b): no guarda ni radica en el servidor. */
+  previewForm?: IIPForm;
+  /** Reinicia el estado completo de la vista previa. */
+  onResetPreview?: () => void;
 }
 
 const posKey = (id: string) => `iip_wizard_pos_${id}`;
@@ -42,12 +46,21 @@ const Centered: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-iip-bg p-6 text-center text-iip-ink">{children}</div>
 );
 
-export const GuidedDiagnostic: React.FC<Props> = ({ assignment, onExit, onSelectionSaved, onProgressChanged }) => {
-  const { activeForm: rawForm, setActiveFormById, isLoadingData } = useApp();
+export const GuidedDiagnostic: React.FC<Props> = ({
+  assignment,
+  onExit,
+  onSelectionSaved,
+  onProgressChanged,
+  previewForm,
+  onResetPreview,
+}) => {
+  const { activeForm: appActiveForm, setActiveFormById, isLoadingData } = useApp();
   const ctx = useFormSubmission();
   const { answers, cardEntries, localUpdatedAt, selectedComponentIds, setSelectedComponentIds } = ctx;
 
-  const ready = rawForm.id === assignment.form_id;
+  const isPreview = Boolean(previewForm);
+  const rawForm = previewForm ?? appActiveForm;
+  const ready = previewForm ? true : appActiveForm.id === assignment.form_id;
   const [synced, setSynced] = useState(false);
   const [stage, setStage] = useState<WizardStage>('info');
   const [index, setIndex] = useState(0);
@@ -55,30 +68,39 @@ export const GuidedDiagnostic: React.FC<Props> = ({ assignment, onExit, onSelect
   const [saveError, setSaveError] = useState<string | null>(null);
   const [restoring, setRestoring] = useState(false);
   const [showAnswers, setShowAnswers] = useState(false);
+  const [previewNoticeDismissed, setPreviewNoticeDismissed] = useState(false);
   const { user } = useAuth();
   const headingRef = useRef<HTMLHeadingElement>(null);
   const latest = useRef({ localUpdatedAt });
   latest.current = { localUpdatedAt };
 
-  // 1) Activar el formulario asignado.
+  // 1) Activar el formulario asignado (omitido en modo prueba).
   useEffect(() => {
+    if (isPreview) return;
     setSynced(false);
     setActiveFormById(assignment.form_id);
-  }, [assignment.form_id, setActiveFormById]);
+  }, [isPreview, assignment.form_id, setActiveFormById]);
 
   // 2) Cuando está cargado: aplicar la selección guardada y decidir la etapa inicial.
   useEffect(() => {
     if (!ready || synced) return;
+    if (isPreview) {
+      setSelectedComponentIds(null);
+      setStage('info');
+      setIndex(0);
+      setSynced(true);
+      return;
+    }
     const valid = (assignment.selected_component_ids ?? []).filter((id) => rawForm.sections.some((c) => c.id === id));
     setSelectedComponentIds(valid.length ? valid : null);
     setStage(assignment.status === 'submitted' ? 'done' : valid.length ? 'fill' : 'info');
     setIndex(readPos(assignment.id));
     setSynced(true);
-  }, [ready, synced, assignment, rawForm, setSelectedComponentIds]);
+  }, [ready, synced, isPreview, assignment, rawForm, setSelectedComponentIds]);
 
   // 3) Borrador del servidor: gana si no hay fecha de sincronización local o si el servidor es más reciente.
   useEffect(() => {
-    if (!synced || assignment.status === 'pending' || !assignment.submission_id) return;
+    if (isPreview || !synced || assignment.status === 'pending' || !assignment.submission_id) return;
     let alive = true;
     setRestoring(true);
     coreService
@@ -96,7 +118,18 @@ export const GuidedDiagnostic: React.FC<Props> = ({ assignment, onExit, onSelect
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [synced, assignment.id]);
+  }, [isPreview, synced, assignment.id]);
+
+  // 4) Aviso antes de salir si hay cambios sin confirmar en el servidor (HU-37; omitido en modo prueba).
+  useEffect(() => {
+    if (isPreview || !ctx.hasUnsavedChanges || ctx.submitSuccess || stage === 'done') return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [ctx.hasUnsavedChanges, ctx.submitSuccess, stage]);
 
   const refs = useMemo(() => buildIndicatorRefs(rawForm, selectedComponentIds), [rawForm, selectedComponentIds]);
   const allRefs = useMemo(() => buildIndicatorRefs(rawForm, null), [rawForm]);
@@ -113,19 +146,37 @@ export const GuidedDiagnostic: React.FC<Props> = ({ assignment, onExit, onSelect
    * o incumple las reglas, en vez de esperar a «Siguiente».
    */
   const go = useCallback(
-    (i: number, showErrors = false) => {
+    (i: number, showErrors = false, questionId?: string) => {
       const next = Math.max(0, Math.min(i, refs.length - 1));
       setIndex(next);
       const errs = showErrors && refs[next] ? validateIndicator(refs[next].indicator, state, allQuestions(ctx.activeForm)) : {};
       ctx.setFormErrors(errs);
       setStage('fill');
-      try {
-        localStorage.setItem(posKey(assignment.id), String(next));
-      } catch {
-        /* sin almacenamiento local: solo no se recuerda la posición */
+      if (!isPreview) {
+        try {
+          localStorage.setItem(posKey(assignment.id), String(next));
+        } catch {
+          /* sin almacenamiento local: solo no se recuerda la posición */
+        }
       }
-      window.scrollTo({ top: 0 });
-      requestAnimationFrame(() => headingRef.current?.focus());
+      if (questionId) {
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => {
+            const el = document.getElementById(`${questionId}-wrap`);
+            if (el) {
+              el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              const input = el.querySelector<HTMLElement>('input:not([type="hidden"]), textarea, select, button');
+              input?.focus({ preventScroll: true });
+            } else {
+              window.scrollTo({ top: 0 });
+              headingRef.current?.focus();
+            }
+          })
+        );
+      } else {
+        window.scrollTo({ top: 0 });
+        requestAnimationFrame(() => headingRef.current?.focus());
+      }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [refs, state, assignment.id]
@@ -136,7 +187,17 @@ export const GuidedDiagnostic: React.FC<Props> = ({ assignment, onExit, onSelect
     const errs = validateIndicator(current.indicator, state, allQuestions(ctx.activeForm));
     ctx.setFormErrors(errs);
     if (Object.keys(errs).length) {
-      requestAnimationFrame(() => (document.querySelector('[aria-invalid="true"]') as HTMLElement | null)?.focus?.() ?? undefined);
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          const invalid = document.querySelector<HTMLElement>('[aria-invalid="true"]');
+          if (invalid) {
+            invalid.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            invalid.focus({ preventScroll: true });
+          } else {
+            document.querySelector<HTMLElement>('[role="alert"] a')?.focus();
+          }
+        })
+      );
       return;
     }
     if (safeIndex >= refs.length - 1) {
@@ -156,18 +217,17 @@ export const GuidedDiagnostic: React.FC<Props> = ({ assignment, onExit, onSelect
   };
 
   const confirmSelection = async (ids: string[]) => {
-    await coreService.selectAssignmentComponents(assignment.id, ids);
+    if (!isPreview) {
+      await coreService.selectAssignmentComponents(assignment.id, ids);
+      onSelectionSaved(assignment.id, ids);
+    }
     setSelectedComponentIds(ids);
-    onSelectionSaved(assignment.id, ids);
     const nextRefs = buildIndicatorRefs(rawForm, ids);
     const keep = current ? nextRefs.findIndex((r) => r.indicator.id === current.indicator.id) : -1;
     setIndex(keep >= 0 ? keep : 0);
     setStage('fill');
     window.scrollTo({ top: 0 });
   };
-
-  const canGo = (s: WizardStage) => stage !== 'done' && (s === 'info' || s === 'components' || (hasSelection && (s === 'fill' || s === 'review')));
-  const onStepperGo = (s: WizardStage) => (s === 'fill' ? go(safeIndex) : setStage(s));
 
   // ---- Estados de carga / error ----
   if (!ready || !synced) {
@@ -190,9 +250,31 @@ export const GuidedDiagnostic: React.FC<Props> = ({ assignment, onExit, onSelect
   const effectiveStage: WizardStage = ctx.submitSuccess ? 'done' : stage;
 
   return (
-    <div className="flex min-h-screen flex-col bg-iip-bg font-sans text-iip-ink">
-      <WizardHeader onExit={onExit} />
-      <Stepper current={effectiveStage} canGo={canGo} onGo={onStepperGo} />
+    <div className={isPreview ? 'flex min-h-[calc(100vh-3.5rem)] flex-col bg-iip-bg font-sans text-iip-ink' : 'flex min-h-screen flex-col bg-iip-bg font-sans text-iip-ink'}>
+      {isPreview ? (
+        !previewNoticeDismissed ? (
+          <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-950 sm:px-6">
+            <div className="mx-auto flex max-w-[1500px] items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-semibold">
+                <Eye className="h-4 w-4 text-amber-700 shrink-0" aria-hidden="true" />
+                <span>Modo de prueba: las respuestas y archivos que ingrese aquí son solo de simulación y no se guardan ni se envían.</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewNoticeDismissed(true)}
+                aria-label="Cerrar aviso de modo de prueba"
+                title="Cerrar aviso"
+                className="rounded-lg p-1 text-amber-800 hover:bg-amber-200/70 shrink-0"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        ) : null
+      ) : (
+        <WizardHeader onExit={onExit} dueDate={assignment.due_date} status={effectiveStage === 'done' ? 'submitted' : assignment.status} />
+      )}
+      <Stepper current={effectiveStage} />
 
       <main className="mx-auto w-full max-w-[1500px] flex-1 px-4 py-4 sm:px-6">
         {restoring && (
@@ -235,19 +317,27 @@ export const GuidedDiagnostic: React.FC<Props> = ({ assignment, onExit, onSelect
           ))}
 
         {effectiveStage === 'review' && (
-          <ReviewStep refs={refs} state={state} componentNumber={componentNumber} onEdit={(i) => go(i, true)} onBack={() => go(safeIndex)} onSubmit={() => setShowReviewModal(true)} />
+          <ReviewStep refs={refs} state={state} allFormQuestions={allQuestions(ctx.activeForm)} componentNumber={componentNumber} onEdit={(i, qId) => go(i, true, qId)} onBack={() => go(safeIndex)} onSubmit={() => setShowReviewModal(true)} />
         )}
 
         {effectiveStage === 'done' && (
           <section className="mx-auto max-w-2xl rounded-3xl border border-iip-line bg-white p-8 text-center shadow-sm" aria-live="polite">
             <CheckCircle2 className="mx-auto h-16 w-16 text-iip-green" aria-hidden="true" />
-            <h2 className="mt-4 text-2xl font-extrabold">{ctx.submitSuccess ? '¡Formulario enviado!' : 'Este formulario ya fue enviado'}</h2>
+            <h2 className="mt-4 text-2xl font-extrabold">
+              {isPreview ? '¡Simulación completada!' : ctx.submitSuccess ? '¡Formulario enviado!' : 'Este formulario ya fue enviado'}
+            </h2>
             <p className="mt-2 text-[15px] text-iip-muted">
-              {ctx.submitSuccess
-                ? 'La información de su entidad quedó registrada en la plataforma del Índice de Innovación Pública.'
-                : 'Su entidad ya radicó este formulario; no es posible modificarlo.'}
+              {isPreview
+                ? 'Este envío es solo de prueba; no se guardaron respuestas ni archivos.'
+                : ctx.submitSuccess
+                  ? 'La información de su entidad quedó registrada en la plataforma del Índice de Innovación Pública.'
+                  : 'Su entidad ya radicó este formulario; no es posible modificarlo.'}
             </p>
-            {ctx.lastSubmittedId && <p className="mt-3 font-mono text-xs text-iip-muted">Radicado: RAD-{ctx.lastSubmittedId.slice(0, 8).toUpperCase()}</p>}
+            {ctx.lastSubmittedId && (
+              <p className="mt-3 font-mono text-xs text-iip-muted">
+                {isPreview ? 'Radicado: MODO-PRUEBA (simulado)' : `Radicado: RAD-${ctx.lastSubmittedId.slice(0, 8).toUpperCase()}`}
+              </p>
+            )}
             <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
             <button
               type="button"
@@ -258,21 +348,34 @@ export const GuidedDiagnostic: React.FC<Props> = ({ assignment, onExit, onSelect
               {restoring ? <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" /> : <FileText className="h-5 w-5" aria-hidden="true" />}
               Ver todas las respuestas
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (ctx.submitSuccess) {
+            {isPreview ? (
+              <button
+                type="button"
+                onClick={() => {
                   ctx.resetFormState();
-                  onProgressChanged();
-                }
-                onExit();
-              }}
-              className="iip-focus rounded-xl bg-iip-yellow px-6 py-3 text-[15px] font-extrabold hover:bg-iip-yellow-600"
-            >
-              Volver a mis formularios
-            </button>
+                  onResetPreview?.();
+                }}
+                className="iip-focus rounded-xl bg-iip-yellow px-6 py-3 text-[15px] font-extrabold hover:bg-iip-yellow-600"
+              >
+                Reiniciar prueba
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  if (ctx.submitSuccess) {
+                    ctx.resetFormState();
+                    onProgressChanged();
+                  }
+                  onExit();
+                }}
+                className="iip-focus rounded-xl bg-iip-yellow px-6 py-3 text-[15px] font-extrabold hover:bg-iip-yellow-600"
+              >
+                Volver a mis formularios
+              </button>
+            )}
             </div>
-            {!ctx.submitSuccess && <ReopenSection assignment={assignment} onChanged={onProgressChanged} />}
+            {!ctx.submitSuccess && !isPreview && <ReopenSection assignment={assignment} onChanged={onProgressChanged} />}
           </section>
         )}
       </main>
@@ -284,7 +387,9 @@ export const GuidedDiagnostic: React.FC<Props> = ({ assignment, onExit, onSelect
           progress={overall}
           isFirst={safeIndex === 0}
           isLast={safeIndex === refs.length - 1}
+          isPreview={isPreview}
           isSaving={ctx.isSavingDraft}
+          hasUnsavedChanges={ctx.hasUnsavedChanges}
           savedAt={ctx.lastDraftSavedAt}
           saveError={saveError}
           onPrev={() => go(safeIndex - 1)}
@@ -294,10 +399,15 @@ export const GuidedDiagnostic: React.FC<Props> = ({ assignment, onExit, onSelect
       )}
 
       {showAnswers && (
-        <AnswersReport form={rawForm} selectedIds={selectedComponentIds} state={state} entityLabel={user?.actor_label || assignment.actor_label || 'Entidad pública'} onClose={() => setShowAnswers(false)} />
+        <AnswersReport form={rawForm} selectedIds={selectedComponentIds} state={state} entityLabel={isPreview ? (assignment.actor_label || 'Entidad de prueba (Vista previa)') : (user?.actor_label || assignment.actor_label || 'Entidad pública')} onClose={() => setShowAnswers(false)} />
       )}
 
-      <SubmissionReviewModal isOpen={showReviewModal} onClose={() => setShowReviewModal(false)} onSuccess={() => setShowReviewModal(false)} />
+      <SubmissionReviewModal
+        isOpen={showReviewModal}
+        onClose={() => setShowReviewModal(false)}
+        onSuccess={() => setShowReviewModal(false)}
+        previewForm={previewForm}
+      />
     </div>
   );
 };
