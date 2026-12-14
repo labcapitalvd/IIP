@@ -42,7 +42,8 @@ export const SubmissionReviewModal: React.FC<SubmissionReviewModalProps> = ({ is
   const confirm = async () => {
     setErrorMsg(null);
     // Última comprobación antes de radicar (HU-31): reglas y obligatorios de todo el recorrido.
-    if (incomplete > 0) {
+    // En vista previa permitimos simular envío aunque falten campos para probar todo el flujo.
+    if (!isPreview && incomplete > 0) {
       setErrorMsg(`Hay ${incomplete} indicador(es) con datos pendientes o que no cumplen las reglas. Cierre esta ventana y use «Completar» en la revisión.`);
       return;
     }

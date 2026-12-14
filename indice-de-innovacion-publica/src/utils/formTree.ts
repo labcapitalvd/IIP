@@ -30,6 +30,7 @@ export const QUESTION_KINDS: { value: QuestionKind; label: string }[] = [
   { value: 'boolean', label: 'Sí / No' },
   { value: 'file', label: 'Archivo (carga de documentos)' },
   { value: 'share_info', label: 'Brindar información' },
+  { value: 'multi_field', label: 'Grupo de campos' },
   { value: 'loop', label: 'Bucle (tarjetas repetibles)' },
 ];
 
@@ -47,11 +48,26 @@ export const LOOP_FIELD_KINDS: { value: LoopFieldKind; label: string }[] = [
   { value: 'share_info', label: 'Brindar información' },
 ];
 
-export const kindToFieldType = (kind: Exclude<QuestionKind, 'loop' | 'share_info'>): FormField['field_type_code'] =>
+export const kindToFieldType = (kind: Exclude<QuestionKind, 'loop' | 'share_info' | 'multi_field'>): FormField['field_type_code'] =>
   kind === 'single_choice' ? 'singlechoice' : kind === 'multi_choice' ? 'multichoice' : kind;
 
-export const fieldTypeToKind = (t: FormField['field_type_code']): Exclude<QuestionKind, 'loop' | 'share_info'> =>
+export const fieldTypeToKind = (t: FormField['field_type_code']): Exclude<QuestionKind, 'loop' | 'share_info' | 'multi_field'> =>
   t === 'singlechoice' ? 'single_choice' : t === 'multichoice' ? 'multi_choice' : (t === 'date' ? 'text' : t);
+
+/** Devuelve hora (`HH:mm`) si fue hoy, o fecha corta (`14 dic`) si fue en otro día. */
+export const formatShortSavedAt = (value: string | Date | null | undefined): string | null => {
+  if (!value) return null;
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return null;
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  return sameDay
+    ? d.toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' })
+    : d.toLocaleDateString('es-CO', { day: 'numeric', month: 'short' });
+};
 
 let counter = 0;
 export const uid = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${(counter++).toString(36)}`;
@@ -114,6 +130,12 @@ export const newQuestion = (kind: QuestionKind, n: number): FormQuestion => {
     return {
       ...base,
       card_template: emptyCard(code, code, [newField(1, 'boolean'), newField(2, 'file', 'Soporte')], false),
+    };
+  }
+  if (kind === 'multi_field') {
+    return {
+      ...base,
+      card_template: emptyCard(code, code, [newField(1, 'text', ''), newField(2, 'text', '')], false),
     };
   }
   return { ...base, card_template: emptyCard(code, code, [newField(1, kindToFieldType(kind))], false) };
@@ -185,12 +207,31 @@ export const isLoopShareInfoPair = (fields: FormField[], idx: number): boolean =
 export const isLoopShareInfoCompanion = (fields: FormField[], idx: number): boolean =>
   idx > 0 && isLoopShareInfoPair(fields, idx - 1);
 
+/**
+ * Construye el título legible de una ficha de bucle:
+ * - Con prefijo (ej. «Estrategia de innovación») y campo título diligenciado: «Estrategia de innovación #1: 'valor'»
+ * - Sin campo título marcado o con valor vacío: «Estrategia de innovación #1» (sin «:» ni comillas)
+ */
+export const formatLoopCardTitle = (
+  baseLabel: string | null | undefined,
+  index: number,
+  rawTitleValue?: unknown
+): string => {
+  const rawPrefix = (baseLabel || '').trim();
+  const prefix = rawPrefix && rawPrefix !== 'Detalle' ? rawPrefix : 'Registro';
+  const numbered = `${prefix} #${index + 1}`;
+  const val = typeof rawTitleValue === 'string' ? rawTitleValue.trim() : '';
+  return val ? `${numbered}: '${val}'` : numbered;
+};
+
 /** Tipo efectivo de una pregunta (tolera datos antiguos sin `question_kind`). */
 export const kindOf = (q: FormQuestion): QuestionKind => {
   if (q.question_kind) return q.question_kind;
   if (q.card_template.is_repeatable) return 'loop';
   const fields = questionFields(q);
-  return isShareInfoFields(fields) ? 'share_info' : fieldTypeToKind(fields[0]?.field_type_code ?? 'text');
+  if (isShareInfoFields(fields)) return 'share_info';
+  if (fields.length > 1) return 'multi_field';
+  return fieldTypeToKind(fields[0]?.field_type_code ?? 'text');
 };
 
 /**
@@ -675,9 +716,10 @@ export const analyzeFormConfig = (form: IIPForm): FormCheckItem[] => {
             }
           }
 
-          const badLocalSet = kind === 'loop' ? impossibleLocalFields(fields) : new Set<string>();
+          const isMultiGroup = kind === 'loop' || kind === 'multi_field';
+          const badLocalSet = isMultiGroup ? impossibleLocalFields(fields) : new Set<string>();
           for (const f of fields) {
-            if (kind === 'loop' && (f.dependencies?.length ?? 0) > 0) {
+            if (isMultiGroup && (f.dependencies?.length ?? 0) > 0) {
               const fById = new Map(fields.map((x) => [x.id, x]));
               const fMode = f.dependency_mode ?? 'AND';
               const seenFPairs = new Set<string>();
@@ -724,7 +766,7 @@ export const analyzeFormConfig = (form: IIPForm): FormCheckItem[] => {
                 add('warning', `${qn}: el subcampo obligatorio «${f.label || f.code}» tiene una condición interna que nunca se cumple.`, q.id);
               }
             }
-            if (kind === 'loop' && !labelOk(f.label)) add('error', `${qn}: todos los campos de la tarjeta necesitan nombre.`, q.id);
+            if (isMultiGroup && !labelOk(f.label)) add('error', `${qn}: todos los campos necesitan nombre.`, q.id);
             if (f.field_type_code === 'file') {
               if (!f.allowed_file_types?.length && !f.custom_file_extensions?.length) {
                 add('error', `${qn}: seleccione o indique al menos una extensión de archivo permitida.`, q.id);
@@ -754,8 +796,8 @@ export const analyzeFormConfig = (form: IIPForm): FormCheckItem[] => {
   const total = formWeight(form);
   if (!weightIsComplete(total)) {
     push(
-      'error',
-      `Los pesos de las preguntas suman ${formatWeight(total)} y deben sumar exactamente ${TARGET_WEIGHT}. Ajústelos o use «Escalar a 100» / «Repartir en partes iguales».`,
+      'warning',
+      `Los pesos de las preguntas suman ${formatWeight(total)} de ${TARGET_WEIGHT}. Puede guardar el borrador, pero deberán sumar exactamente ${TARGET_WEIGHT} antes de habilitar o cerrar el formulario.`,
       0,
       null,
       null
@@ -766,7 +808,7 @@ export const analyzeFormConfig = (form: IIPForm): FormCheckItem[] => {
 
 /**
  * Validación previa al guardado. Devuelve el primer error bloqueante (con su ubicación) o null.
- * Los pesos de todas las preguntas deben sumar exactamente 100.
+ * Los pesos incompletos se reportan como advertencia para permitir guardar borradores parciales.
  */
 export const findFormIssue = (form: IIPForm): FormIssue | null => {
   const firstError = analyzeFormConfig(form).find((item) => item.severity === 'error');
@@ -999,7 +1041,9 @@ export const fromFormTree = (tree: FormTree): IIPForm => {
         ? 'loop'
         : isShareInfoFields(groups.flatMap((g) => g.fields.map(field)))
           ? 'share_info'
-          : fieldTypeToKind(firstType),
+          : groups.flatMap((g) => g.fields).length > 1
+            ? 'multi_field'
+            : fieldTypeToKind(firstType),
       is_required: q.required,
       depends_on: q.depends_on
         ? {

@@ -1,4 +1,4 @@
-import { allQuestions, flattenForEntity, questionLoopRefs, unpackMultiChoice, unpackSingleChoice } from '../utils/formTree';
+import { allQuestions, flattenForEntity, formatLoopCardTitle, questionLoopRefs, unpackMultiChoice, unpackSingleChoice } from '../utils/formTree';
 import { activeQuestionFields, isQuestionActive, selectedComponents, sourceEntryMatchesRef } from '../utils/guidedForm';
 import React, { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
 import {
@@ -141,7 +141,7 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode; previ
                   [q.id]: [
                     {
                       id: `card-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`,
-                      title: 'Proyecto de Innovación #1',
+                      title: formatLoopCardTitle(q.card_template.label, 0),
                       answers: {},
                     },
                   ],
@@ -194,7 +194,7 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode; previ
                   [q.id]: [
                     {
                       id: `card-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`,
-                      title: 'Proyecto de Innovación #1',
+                      title: formatLoopCardTitle(q.card_template.label, 0),
                       answers: {},
                     },
                   ],
@@ -352,9 +352,10 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode; previ
     setCardEntries((prev) => {
       const current = prev[questionId] || [];
       const count = current.length + 1;
+      const q = allQuestions(activeForm).find((x) => x.id === questionId);
       const entry: CardEntryItem = {
         id: newId,
-        title: initialTitle || `Iniciativa de Innovación #${count}`,
+        title: initialTitle || formatLoopCardTitle(q?.card_template.label, count - 1),
         answers: {},
         parent_id: parentId ?? null,
       };
@@ -414,9 +415,7 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode; previ
       const updated = current.map((item, idx) => {
         if (item.id === entryId) {
           const nextTitle = isTitleField
-            ? (typeof value === 'string' && value.trim()
-                ? value.trim()
-                : `Iniciativa de Innovación #${idx + 1}`)
+            ? formatLoopCardTitle(q?.card_template.label, idx, value)
             : item.title;
           return {
             ...item,
