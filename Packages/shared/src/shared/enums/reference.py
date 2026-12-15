@@ -143,6 +143,8 @@ class RuleTypesEnum(Enum):
         "Maximum Numeric Value",
         "Enforces a ceiling for numeric entries.",
     )
+    NUMERIC_KIND = ("numeric_kind", "Numeric Kind", "Whether a numeric field accepts only integers or decimals.")
+    DECIMALS = ("decimals", "Maximum Decimals", "Maximum number of decimal places for a decimal numeric field.")
     UNIT = (
         "unit",
         "Unit of Measure",
