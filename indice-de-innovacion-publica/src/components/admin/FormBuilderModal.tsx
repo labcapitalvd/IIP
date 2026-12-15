@@ -298,6 +298,20 @@ const ChoicesEditor: React.FC<{
                 />
                 Añadir texto
               </label>
+              {field.field_type_code === 'multichoice' && (
+                <label
+                  className="flex items-center gap-1 text-[11px] text-slate-600 shrink-0 cursor-pointer select-none px-1.5 py-1 rounded-lg hover:bg-slate-100"
+                  title="Al marcarla se desmarcan las demás, y no puede combinarse con otras (ej. «Ninguna»)"
+                >
+                  <input
+                    type="checkbox"
+                    checked={Boolean(c.is_exclusive)}
+                    onChange={(e) => updateChoice({ is_exclusive: e.target.checked })}
+                    className="accent-amber-500"
+                  />
+                  Excluyente
+                </label>
+              )}
               <button
                 type="button"
                 disabled={choices.length <= 2}
@@ -782,6 +796,36 @@ const FieldTypeExtras: React.FC<{
   if (field.field_type_code === 'numeric')
     return (
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+        <div>
+          <label className={labelCls}>Tipo de número</label>
+          <select
+            className={inputCls}
+            value={field.numeric_kind === 'integer' ? 'integer' : 'decimal'}
+            onChange={(e) =>
+              onChange({
+                numeric_kind: e.target.value === 'integer' ? 'integer' : 'decimal',
+                decimals: e.target.value === 'integer' ? undefined : field.decimals,
+              })
+            }
+          >
+            <option value="integer">Entero (conteos: personas, cursos…)</option>
+            <option value="decimal">Decimal</option>
+          </select>
+        </div>
+        {field.numeric_kind !== 'integer' && (
+          <div>
+            <label className={labelCls}>Máx. decimales (opcional)</label>
+            <input
+              type="number"
+              min={1}
+              max={6}
+              className={inputCls}
+              placeholder="Sin límite"
+              value={field.decimals ?? ''}
+              onChange={(e) => onChange({ decimals: e.target.value === '' ? undefined : Math.floor(Number(e.target.value)) })}
+            />
+          </div>
+        )}
         <div>
           <label className={labelCls}>Unidad *</label>
           <input
@@ -1739,6 +1783,48 @@ const QuestionEditor: React.FC<{
                     />
                   </div>
                 )}
+                {isLoop && (
+                  <div className="grid grid-cols-2 gap-2 max-w-md">
+                    <div>
+                      <label className={labelCls}>Mínimo de registros</label>
+                      <input
+                        type="number"
+                        min={0}
+                        className={inputCls}
+                        placeholder={question.is_required ? '1 (obligatoria)' : '0'}
+                        value={question.card_template.min_entries ?? ''}
+                        onChange={(e) =>
+                          onChange({
+                            ...question,
+                            card_template: {
+                              ...question.card_template,
+                              min_entries: e.target.value === '' ? undefined : Math.max(0, Math.floor(Number(e.target.value))),
+                            },
+                          })
+                        }
+                      />
+                    </div>
+                    <div>
+                      <label className={labelCls}>Máximo de registros</label>
+                      <input
+                        type="number"
+                        min={1}
+                        className={inputCls}
+                        placeholder="Sin límite"
+                        value={question.card_template.max_entries ?? ''}
+                        onChange={(e) =>
+                          onChange({
+                            ...question,
+                            card_template: {
+                              ...question.card_template,
+                              max_entries: e.target.value === '' ? undefined : Math.max(1, Math.floor(Number(e.target.value))),
+                            },
+                          })
+                        }
+                      />
+                    </div>
+                  </div>
+                )}
                 <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-700">
                   <Repeat className="w-3.5 h-3.5" />{' '}
                   {isLoop ? 'Campos de cada tarjeta (se repite por cada registro)' : 'Campos del grupo (se despliegan juntos, sin repetir)'}
@@ -1813,6 +1899,8 @@ const QuestionEditor: React.FC<{
                       max_files: t === 'file' ? (baseField.max_files ?? DEFAULT_MAX_FILES) : undefined,
                       min_value: t === 'numeric' ? (baseField.min_value ?? 0) : undefined,
                       max_value: t === 'numeric' ? baseField.max_value : undefined,
+                      numeric_kind: t === 'numeric' ? (baseField.numeric_kind ?? 'decimal') : undefined,
+                      decimals: t === 'numeric' ? baseField.decimals : undefined,
                       max_choices: t === 'multichoice' ? (baseField.max_choices ?? null) : undefined,
                       is_card_title: t === 'text' ? Boolean(baseField.is_card_title) : false,
                     });

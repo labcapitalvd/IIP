@@ -3,7 +3,7 @@ from decimal import Decimal
 from typing import Annotated, Literal, Optional, List
 from uuid import UUID
 from annotated_types import Len
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from shared.schemas import BaseSchema, UuidSchema
 
@@ -51,6 +51,10 @@ class CreateFieldChoiceRequest(BaseSchema):
     text_input: ChoiceTextInputSchema | None = Field(
         default=None,
         description="Si se envía, habilita un cuadro de texto libre al elegir esta opción",
+    )
+    is_exclusive: bool = Field(
+        default=False,
+        description="Opción excluyente (p. ej. «Ninguna»): no puede combinarse con otras en selección múltiple (HU-34)",
     )
 
 
@@ -110,6 +114,16 @@ class CreateFieldRequest(BaseSchema):
     max_value: Decimal | None = Field(
         default=None,
         description="Solo para campos `numeric`: valor máximo (opcional)",
+    )
+    numeric_kind: Literal["integer", "decimal"] | None = Field(
+        default=None,
+        description="Solo para campos `numeric`: `integer` (solo enteros) o `decimal` (por defecto) (HU-32)",
+    )
+    decimals: int | None = Field(
+        default=None,
+        ge=1,
+        le=6,
+        description="Solo para campos `numeric` decimales: máximo de decimales permitidos (opcional) (HU-32)",
     )
     max_choices: int | None = Field(
         default=None,
@@ -194,9 +208,25 @@ class CreateCardTemplateRequest(BaseSchema):
     helper: str | None = Field(
         default=None, description="Texto de ayuda para la tarjeta"
     )
+    min_entries: int | None = Field(
+        default=None, ge=0, le=1000, description="Solo bucles: mínimo de registros exigidos (HU-33)"
+    )
+    max_entries: int | None = Field(
+        default=None, ge=1, le=1000, description="Solo bucles: máximo de registros permitidos (HU-33)"
+    )
     field_groups: list["CreateFieldGroupRequest"] = Field(
         default_factory=list, description="Grupos de campos de la tarjeta"
     )
+
+    @model_validator(mode="after")
+    def _entries_range(self):
+        if (
+            self.min_entries is not None
+            and self.max_entries is not None
+            and self.max_entries < self.min_entries
+        ):
+            raise ValueError("max_entries no puede ser menor que min_entries.")
+        return self
 
 
 class QuestionLoopReferenceRequest(BaseSchema):
@@ -429,6 +459,7 @@ class ResponseFieldChoiceTree(UuidSchema):
     description: str | None = None
     display_order: int
     text_input: ChoiceTextInputSchema | None = None
+    is_exclusive: bool = False
 
 
 class ResponseFieldDependency(BaseSchema):
@@ -450,6 +481,8 @@ class ResponseFieldTree(UuidSchema):
     unit: str | None = None
     min_value: float | None = None
     max_value: float | None = None
+    numeric_kind: Literal["integer", "decimal"] = "decimal"
+    decimals: int | None = None
     max_choices: int | None = None
     is_card_title: bool = False
     dependency_mode: Literal["AND", "OR"] = "AND"
@@ -470,6 +503,8 @@ class ResponseCardTemplateTree(UuidSchema):
     label: str
     description: str | None = None
     helper: str | None = None
+    min_entries: int | None = None
+    max_entries: int | None = None
     field_groups: list[ResponseFieldGroupTree] = Field(default_factory=list)
 
 

@@ -215,6 +215,8 @@ export interface FieldChoice {
   label: string;
   score_weight?: number;
   text_input?: ChoiceTextInputConfig | null;
+  /** Opción excluyente (p. ej. «Ninguna»): no se combina con otras (HU-34). */
+  is_exclusive?: boolean;
 }
 
 export interface FormField {
@@ -235,6 +237,9 @@ export interface FormField {
   max_files?: number;
   min_value?: number;
   max_value?: number;
+  /** Campos numéricos: solo enteros o decimales, y máximo de decimales (HU-32). */
+  numeric_kind?: 'integer' | 'decimal';
+  decimals?: number | null;
   max_choices?: number | null;
   is_card_title?: boolean;
   dependency_mode?: 'AND' | 'OR';
@@ -444,6 +449,8 @@ export interface FieldChoiceTree {
   label: string;
   description: string | null;
   display_order: number;
+  text_input?: ChoiceTextInputConfig | null;
+  is_exclusive?: boolean;
 }
 
 export interface FieldDependencyTree {
@@ -466,6 +473,8 @@ export interface FieldTree {
   unit?: string | null;
   min_value?: number | null;
   max_value?: number | null;
+  numeric_kind?: 'integer' | 'decimal';
+  decimals?: number | null;
   max_choices?: number | null;
   is_card_title?: boolean;
   dependency_mode?: 'AND' | 'OR';
@@ -510,6 +519,8 @@ export interface QuestionTree {
     code: string;
     label: string;
     description: string | null;
+    min_entries?: number | null;
+    max_entries?: number | null;
     field_groups: {
       id: string;
       code: string;

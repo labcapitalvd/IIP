@@ -61,6 +61,32 @@ export const isFieldFilled = (f: FormField, v: unknown): boolean => {
   return true;
 };
 
+/** Cantidad de decimales de un número escrito (soporta notación científica). */
+const decimalPlaces = (s: string): number => {
+  const m = /^-?\d*(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(s.trim());
+  if (!m) return 0;
+  return Math.max(0, (m[1]?.length ?? 0) - Number(m[2] ?? 0));
+};
+
+/** `step` del input numérico: 1 para enteros, 10^-n si hay límite de decimales, `any` en otro caso (HU-32). */
+export const numericStep = (f: FormField): number | 'any' => {
+  if (f.numeric_kind === 'integer') return 1;
+  return f.decimals ? Number((10 ** -f.decimals).toFixed(f.decimals)) : 'any';
+};
+
+/** Error si una selección múltiple mezcla una opción excluyente con otras (HU-34). */
+export const exclusiveChoiceError = (f: FormField, v: unknown): string | null => {
+  if (f.field_type_code !== 'multichoice') return null;
+  const ids = unpackMultiChoice(v).choiceIds;
+  if (ids.length < 2) return null;
+  const ex = (f.choices ?? []).find((c) => c.is_exclusive && ids.includes(c.id));
+  return ex ? `La opción «${ex.label}» es excluyente: no puede combinarse con otras opciones.` : null;
+};
+
+/** Mínimo efectivo de registros de una pregunta bucle: el configurado, o 1 si es obligatoria (HU-33). */
+export const effectiveMinEntries = (q: FormQuestion): number =>
+  q.card_template.min_entries ?? (q.is_required && questionLoopRefs(q).length === 0 ? 1 : 0);
+
 const formatNumber = (n: number) => n.toLocaleString('es-CO', { maximumFractionDigits: 4 });
 
 /**
@@ -73,6 +99,9 @@ export const numericRuleError = (f: FormField, v: unknown): string | null => {
   const n = typeof v === 'number' ? v : Number(String(v).replace(',', '.'));
   if (!Number.isFinite(n)) return `«${f.label}» debe ser un número.`;
   const unit = f.unit ? ` ${f.unit}` : '';
+  if (f.numeric_kind === 'integer' && !Number.isInteger(n)) return `«${f.label}» debe ser un número entero (sin decimales).`;
+  if (f.numeric_kind !== 'integer' && f.decimals != null && decimalPlaces(typeof v === 'number' ? String(v) : String(v).replace(',', '.')) > f.decimals)
+    return `«${f.label}» admite máximo ${f.decimals} decimal(es).`;
   const min = f.min_value ?? 0;
   if (n < min) return `«${f.label}» debe ser mayor o igual a ${formatNumber(min)}${unit}.`;
   if (f.max_value != null && n > f.max_value) return `«${f.label}» debe ser menor o igual a ${formatNumber(f.max_value)}${unit}.`;
@@ -250,8 +279,10 @@ export const validateIndicator = (
           }
         }
       }
-      const min = q.card_template.min_entries ?? 0;
+      const min = effectiveMinEntries(q);
+      const max = q.card_template.max_entries;
       if (!errors[q.id] && entries.length < min) errors[q.id] = `Debe registrar al menos ${min} ficha(s).`;
+      if (!errors[q.id] && max != null && entries.length > max) errors[q.id] = `Admite máximo ${max} ficha(s).`;
       entries.forEach((entry, i) => {
         visibleLoopFields(q, entry.answers).forEach((f) => {
           const val = entry.answers[f.id];
@@ -259,6 +290,8 @@ export const validateIndicator = (
             errors[`${entry.id}_${f.id}`] = `«${f.label}» admite máximo ${Math.max(1, f.max_files ?? 1)} archivo(s) en la ficha #${i + 1}.`;
           } else if (f.field_type_code === 'multichoice' && f.max_choices != null && unpackMultiChoice(val).choiceIds.length > f.max_choices) {
             errors[`${entry.id}_${f.id}`] = `No es posible seleccionar más de ${f.max_choices} opciones. Por favor, revise su selección.`;
+          } else if (exclusiveChoiceError(f, val)) {
+            errors[`${entry.id}_${f.id}`] = `${exclusiveChoiceError(f, val)} (ficha #${i + 1}).`;
           } else if ((f.is_required || isFilled(val)) && !isFieldFilled(f, val)) {
             errors[`${entry.id}_${f.id}`] = `«${f.label}» es obligatorio en la ficha #${i + 1}.`;
           } else {
@@ -274,6 +307,8 @@ export const validateIndicator = (
           errors[f.id] = `«${f.label}» admite máximo ${Math.max(1, f.max_files ?? 1)} archivo(s).`;
         } else if (f.field_type_code === 'multichoice' && f.max_choices != null && unpackMultiChoice(val).choiceIds.length > f.max_choices) {
           errors[f.id] = `No es posible seleccionar más de ${f.max_choices} opciones. Por favor, revise su selección.`;
+        } else if (exclusiveChoiceError(f, val)) {
+          errors[f.id] = exclusiveChoiceError(f, val)!;
         } else if ((f.is_required || isFilled(val)) && !isFieldFilled(f, val)) {
           errors[f.id] = `«${f.label}» es obligatorio.`;
         } else {

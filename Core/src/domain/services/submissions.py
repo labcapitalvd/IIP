@@ -28,7 +28,7 @@ from domain.services.errors import (
     SubmissionFormNotFoundError,
     SubmissionInvalidError,
 )
-from domain.services.numeric_rules import numeric_bounds, numeric_range_error
+from domain.services.numeric_rules import numeric_range_error, numeric_spec
 from infrastructure.uow.Submission import SubmissionUoW
 from schemas.submissions import CardEntryAnswerIn, SubmissionItemIn
 
@@ -268,6 +268,11 @@ class SubmissionService:
                             raise SubmissionInvalidError(
                                 f"Choice {cid} is not an option of field {it.field_id}."
                             )
+                    exclusive = [choice_map[c] for c in chosen_set if choice_map[c].is_exclusive]
+                    if exclusive and len(chosen_set) > 1:
+                        raise SubmissionInvalidError(
+                            f"La opción «{exclusive[0].label}» es excluyente: no puede combinarse con otras opciones."
+                        )
                     other_texts = it.other_texts or {}
                     for cid, raw_txt in other_texts.items():
                         if cid not in chosen_set:
@@ -378,7 +383,7 @@ class SubmissionService:
                 .join(RuleType, RuleType.id == FieldRule.rule_type_id)
                 .where(
                     FieldRule.field_id.in_(field_ids),
-                    RuleType.code.in_(("min_value", "max_value", "unit")),
+                    RuleType.code.in_(("min_value", "max_value", "unit", "numeric_kind", "decimals")),
                 )
             )
         ).all():
@@ -386,8 +391,10 @@ class SubmissionService:
 
         problems: list[str] = []
         for it in numeric:
-            minimum, maximum, unit = numeric_bounds(rules[it.field_id])
-            msg = numeric_range_error(labels.get(it.field_id, str(it.field_id)), it.value, minimum, maximum, unit)
+            minimum, maximum, unit, kind, decimals = numeric_spec(rules[it.field_id])
+            msg = numeric_range_error(
+                labels.get(it.field_id, str(it.field_id)), it.value, minimum, maximum, unit, kind, decimals
+            )
             if msg:
                 title = card_title.get(id(it))
                 problems.append(f"{msg[:-1]} (ficha «{title}»)." if title else msg)
@@ -397,6 +404,29 @@ class SubmissionService:
             raise SubmissionInvalidError(
                 " ".join(shown) + (f" Y {more} dato(s) más fuera de rango." if more else "")
             )
+
+    @staticmethod
+    def _validate_loop_entries(questions, cards_by_q, dep_question_ids) -> None:
+        """
+        Mínimo y máximo de registros de las preguntas bucle (HU-33). El máximo se exige siempre.
+        El mínimo (por defecto 1 si la pregunta es obligatoria, si no 0) solo se exige en preguntas
+        que no dependen de otra respuesta ni de un origen, porque el servidor no sabe si están activas;
+        el portal sí lo evalúa para esas.
+        """
+        problems: list[str] = []
+        for q in questions:
+            tpl = getattr(q, "card_template", None)
+            if not getattr(q, "is_loop", False) or tpl is None:
+                continue
+            count = len(cards_by_q.get(q.id, []))
+            if tpl.max_entries is not None and count > tpl.max_entries:
+                problems.append(f"«{q.label}» admite máximo {tpl.max_entries} registro(s) y se enviaron {count}.")
+            gated = bool(q.loop_references) or q.source_question_id is not None or q.id in dep_question_ids
+            minimum = tpl.min_entries if tpl.min_entries is not None else (1 if q.required else 0)
+            if not gated and count < minimum:
+                problems.append(f"«{q.label}» requiere al menos {minimum} registro(s) y se enviaron {count}.")
+        if problems:
+            raise SubmissionInvalidError(" ".join(problems))
 
     async def _validate_links(
         self,
@@ -424,7 +454,7 @@ class SubmissionService:
             await uow.session.execute(
                 select(Question)
                 .join(Section, Section.id == Question.section_id)
-                .options(selectinload(Question.loop_references))
+                .options(selectinload(Question.loop_references), selectinload(Question.card_template))
                 .where(Section.form_id == form_id)
             )
         ).scalars().all()
@@ -493,6 +523,7 @@ class SubmissionService:
                     )
                 ).scalars().all()
             )
+            self._validate_loop_entries(questions, cards_by_q, dep_question_ids)
             for q in questions:
                 ref_source_ids = [r.source_question_id for r in q.loop_references]
                 if not ref_source_ids and q.source_question_id is not None:

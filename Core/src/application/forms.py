@@ -222,6 +222,8 @@ def _section_tree(sections: list[Section]) -> list[ResponseSectionTree]:
                 label=ct.label,
                 description=ct.description,
                 helper=ct.helper,
+                min_entries=ct.min_entries,
+                max_entries=ct.max_entries,
                 field_groups=[
                     ResponseFieldGroupTree(
                         id=g.id,
@@ -276,6 +278,8 @@ def _section_tree(sections: list[Section]) -> list[ResponseSectionTree]:
             unit=rules.get("unit"),
             min_value=_decimal_or_none(rules.get("min_value")),
             max_value=_decimal_or_none(rules.get("max_value")),
+            numeric_kind="integer" if rules.get("numeric_kind") == "integer" else "decimal",
+            decimals=int(rules["decimals"]) if (rules.get("decimals") or "").isdigit() else None,
             max_choices=f.max_choices,
             is_card_title=bool(getattr(f, "is_card_title", False)),
             dependency_mode=raw_fmode if raw_fmode in ("AND", "OR") else "AND",
@@ -287,6 +291,7 @@ def _section_tree(sections: list[Section]) -> list[ResponseSectionTree]:
                     label=c.label,
                     description=c.description,
                     display_order=c.display_order,
+                    is_exclusive=bool(getattr(c, "is_exclusive", False)),
                     text_input=(
                         ChoiceTextInputSchema(
                             is_required=c.text_input.is_required,
