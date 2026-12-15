@@ -487,6 +487,9 @@ class FormService:
         question.card_template = await self._build_card_template(
             uow, question_data.card_template
         )
+        if not question_data.is_loop:
+            question.card_template.min_entries = None
+            question.card_template.max_entries = None
 
         return question
 
@@ -498,6 +501,8 @@ class FormService:
             label=card_data.label,
             description=card_data.description,
             helper=card_data.helper,
+            min_entries=card_data.min_entries,
+            max_entries=card_data.max_entries,
         )
 
         for group_data in card_data.field_groups:
@@ -663,14 +668,18 @@ class FormService:
                 f"Numeric field '{field_data.code}': max ({max_value}) is lower than min ({min_value})."
             )
 
+        kind = field_data.numeric_kind or "decimal"
         rules = [
             ("unit", unit, "Unidad de medida."),
+            ("numeric_kind", kind, "El tipo de número no es válido."),
             ("min_value", format(min_value.normalize(), "f"), "El valor es menor al mínimo permitido."),
         ]
         if max_value is not None:
             rules.append(
                 ("max_value", format(max_value.normalize(), "f"), "El valor supera el máximo permitido.")
             )
+        if kind == "decimal" and field_data.decimals is not None:
+            rules.append(("decimals", str(field_data.decimals), "Supera la cantidad de decimales permitida."))
         for rule_code, value, message in rules:
             rule_type = await self._get_or_create_rule_type(
                 uow, rule_code, InvalidNumericFieldError
@@ -918,6 +927,7 @@ class FormService:
             label=choice_data.label,
             description=choice_data.description,
             display_order=choice_data.display_order,
+            is_exclusive=bool(choice_data.is_exclusive),
         )
         if choice_data.text_input is not None:
             choice.text_input = FieldChoiceTextInput(

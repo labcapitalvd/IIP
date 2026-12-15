@@ -696,6 +696,11 @@ export const analyzeFormConfig = (form: IIPForm): FormCheckItem[] => {
           }
 
           if (kind === 'loop') {
+            const ct = q.card_template;
+            if (ct.min_entries != null && ct.min_entries < 0) add('error', `${qn}: el mínimo de registros no puede ser negativo.`, q.id);
+            if (ct.max_entries != null && ct.max_entries < 1) add('error', `${qn}: el máximo de registros debe ser al menos 1.`, q.id);
+            if (ct.min_entries != null && ct.max_entries != null && ct.max_entries < ct.min_entries)
+              add('error', `${qn}: el máximo de registros no puede ser menor que el mínimo.`, q.id);
             const refs = questionLoopRefs(q);
             const seenRefs = new Set<string>();
             for (const ref of refs) {
@@ -783,7 +788,11 @@ export const analyzeFormConfig = (form: IIPForm): FormCheckItem[] => {
               if (!f.unit?.trim()) add('error', `${qn}: indique la unidad de la pregunta numérica.`, q.id);
               if (f.max_value != null && f.max_value < (f.min_value ?? 0))
                 add('error', `${qn}: el máximo no puede ser menor que el mínimo.`, q.id);
+              if (f.numeric_kind !== 'integer' && f.decimals != null && (f.decimals < 1 || f.decimals > 6 || !Number.isInteger(f.decimals)))
+                add('error', `${qn}: los decimales permitidos deben ser un entero entre 1 y 6.`, q.id);
             }
+            if (f.field_type_code === 'multichoice' && f.choices!.filter((ch) => ch.is_exclusive).length > 0 && f.choices!.length < 3)
+              add('warning', `${qn}: una opción excluyente solo tiene sentido con al menos 3 opciones.`, q.id);
             if (isChoiceType(f.field_type_code) && (f.choices?.length ?? 0) < 2)
               add('error', `${qn}: la selección necesita al menos 2 opciones.`, q.id);
             if (isChoiceType(f.field_type_code) && f.choices!.some((ch) => !labelOk(ch.label)))
@@ -902,6 +911,8 @@ export const toCreateFormRequest = (form: IIPForm) => {
         label: q.card_template.label || q.label,
         description: null,
         helper: null,
+        min_entries: kind === 'loop' ? (q.card_template.min_entries ?? null) : null,
+        max_entries: kind === 'loop' ? (q.card_template.max_entries ?? null) : null,
         field_groups: q.card_template.field_groups.map((g, gi) => ({
           code: g.code,
           label: g.label || q.label,
@@ -921,6 +932,8 @@ export const toCreateFormRequest = (form: IIPForm) => {
             unit: f.field_type_code === 'numeric' ? (f.unit?.trim() || null) : null,
             min_value: f.field_type_code === 'numeric' ? (f.min_value ?? 0) : null,
             max_value: f.field_type_code === 'numeric' ? (f.max_value ?? null) : null,
+            numeric_kind: f.field_type_code === 'numeric' ? (f.numeric_kind ?? 'decimal') : null,
+            decimals: f.field_type_code === 'numeric' && f.numeric_kind !== 'integer' ? (f.decimals ?? null) : null,
             max_choices: f.field_type_code === 'multichoice' ? (f.max_choices ?? null) : null,
             is_card_title: f.field_type_code === 'text' ? Boolean(f.is_card_title) : false,
             dependency_mode: kind === 'loop' ? (f.dependency_mode ?? 'AND') : 'AND',
@@ -943,6 +956,7 @@ export const toCreateFormRequest = (form: IIPForm) => {
               label: c.label,
               description: null,
               display_order: ci,
+              is_exclusive: f.field_type_code === 'multichoice' ? Boolean(c.is_exclusive) : false,
               text_input: c.text_input
                 ? {
                     is_required: Boolean(c.text_input.is_required),
@@ -1005,6 +1019,7 @@ export const fromFormTree = (tree: FormTree): IIPForm => {
             code: c.code,
             label: c.label,
             text_input: c.text_input ?? undefined,
+            is_exclusive: Boolean(c.is_exclusive),
           }))
         : undefined,
       allowed_file_types: type === 'file' ? f.allowed_file_type_codes : undefined,
@@ -1014,6 +1029,8 @@ export const fromFormTree = (tree: FormTree): IIPForm => {
       unit: type === 'numeric' ? (f.unit ?? undefined) : undefined,
       min_value: type === 'numeric' ? (f.min_value ?? 0) : undefined,
       max_value: type === 'numeric' ? (f.max_value ?? undefined) : undefined,
+      numeric_kind: type === 'numeric' ? (f.numeric_kind === 'integer' ? 'integer' : 'decimal') : undefined,
+      decimals: type === 'numeric' ? (f.decimals ?? undefined) : undefined,
       max_choices: type === 'multichoice' ? (f.max_choices ?? null) : undefined,
       is_card_title: type === 'text' ? Boolean(f.is_card_title) : false,
       dependency_mode: f.dependency_mode === 'OR' ? 'OR' : 'AND',
@@ -1080,6 +1097,8 @@ export const fromFormTree = (tree: FormTree): IIPForm => {
         code: q.card_template?.code ?? `CT_${q.code}`,
         label: q.card_template?.label ?? q.label,
         is_repeatable: q.is_loop,
+        min_entries: q.is_loop ? (q.card_template?.min_entries ?? undefined) : undefined,
+        max_entries: q.is_loop ? (q.card_template?.max_entries ?? undefined) : undefined,
         field_groups: groups.map((g) => ({ id: g.id, code: g.code, label: g.label, fields: g.fields.map(field) })),
       },
     };
