@@ -214,16 +214,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const refreshData = useCallback(async () => {
     setIsLoadingData(true);
     try {
+      const assignmentsPromise = loadAssignmentsForRole(user);
+      const formsPromise = Promise.all([
+        coreService.listForms(),
+        assignmentsPromise,
+      ])
+        .then(([list, asgs]) => {
+          // Para entidades, solo descarga el árbol completo de formularios asignados o activos (evita traer históricos pesados).
+          const targetList =
+            user?.role === 'admin'
+              ? list
+              : (() => {
+                  const assignedIds = new Set((asgs ?? []).map((a) => a.form_id));
+                  const filtered = list.filter((f) => assignedIds.has(f.id) || f.is_active);
+                  return filtered.length > 0 ? filtered : list.slice(0, 1);
+                })();
+          return Promise.all(targetList.map((f) => coreService.getForm(f.id)));
+        })
+        .catch((err) => {
+          console.error('No se pudieron cargar los formularios del servidor:', err);
+          return null;
+        });
+
       const [fetchedActors, fetchedSegments, fetchedForms, fetchedUsers, fetchedAssignments, fetchedSubmissions] = await Promise.all([
         coreService.getActors().catch(() => [] as Actor[]),
         coreService.getSegments().catch(() => [] as ActorSegment[]),
-        coreService
-          .listForms()
-          .then((list) => Promise.all(list.map((f) => coreService.getForm(f.id))))
-          .catch((err) => {
-            console.error('No se pudieron cargar los formularios del servidor:', err);
-            return null;
-          }),
+        formsPromise,
         // Solo el admin puede listar usuarios; para una entidad el 403 es lo esperado.
         user?.role === 'admin'
           ? authService.listUsers().catch((err) => {
@@ -231,7 +247,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               return null;
             })
           : Promise.resolve(null),
-        loadAssignmentsForRole(user),
+        assignmentsPromise,
         coreService
           .listSubmissions()
           .then((list) => list.filter((x) => x.status !== 'draft'))

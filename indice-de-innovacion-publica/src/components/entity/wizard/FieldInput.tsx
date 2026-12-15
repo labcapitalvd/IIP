@@ -418,6 +418,26 @@ export const FieldInput: React.FC<FieldInputProps> = ({ field, value, onChange, 
   };
   const borderCls = hasError ? 'border-rose-400 bg-rose-50/50' : 'border-iip-line';
   const type = field.field_type_code;
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const syncTextareaHeight = useCallback(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.max(el.scrollHeight + 2, 108)}px`;
+  }, []);
+
+  useEffect(() => {
+    syncTextareaHeight();
+  }, [value, type, syncTextareaHeight]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => requestAnimationFrame(syncTextareaHeight));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [type, syncTextareaHeight]);
 
   const label = !hideLabel && field.label && (
     <span className="mb-1.5 block text-sm font-bold text-iip-ink">
@@ -552,12 +572,14 @@ export const FieldInput: React.FC<FieldInputProps> = ({ field, value, onChange, 
   } else {
     control = (
       <textarea
+        ref={textareaRef}
         id={domId}
         rows={4}
         value={value ?? ''}
         onChange={(e) => onChange(e.target.value)}
+        onInput={syncTextareaHeight}
         placeholder={field.placeholder || 'Escriba su respuesta…'}
-        className={`${inputBase} ${borderCls}`}
+        className={`${inputBase} ${borderCls} resize-none overflow-hidden`}
         {...a11y}
       />
     );
@@ -566,7 +588,7 @@ export const FieldInput: React.FC<FieldInputProps> = ({ field, value, onChange, 
   const isGroup = type === 'boolean' || type === 'singlechoice' || type === 'multichoice';
 
   return (
-    <div id={`${domId}-wrap`} className="scroll-mt-24">
+    <div id={`${domId}-wrap`} className="scroll-mt-24 scroll-mb-28">
       {isGroup ? label : label && <label htmlFor={domId}>{label}</label>}
       {field.help_text && <p className="mb-2 text-xs text-iip-muted">{field.help_text}</p>}
       {control}

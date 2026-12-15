@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Layers, Lightbulb, ListChecks, Target, Workflow } from 'lucide-react';
+import { Layers, Lightbulb, ListChecks, Target, Workflow, X } from 'lucide-react';
 import { FormSection } from '../../../types';
 
 type Level = 'indicator' | 'variable' | 'component';
@@ -8,6 +8,7 @@ interface HelpPanelProps {
   component: FormSection;
   variable: FormSection;
   indicator: FormSection;
+  onClose?: () => void;
 }
 
 const LEVELS: { id: Level; label: string; icon: React.ElementType }[] = [
@@ -32,7 +33,7 @@ const parseHelp = (text?: string | null) => {
  * Cada nivel lee solo su propia descripción/ayuda; al cambiar de indicador el panel se actualiza
  * y vuelve al nivel Indicador.
  */
-export const HelpPanel: React.FC<HelpPanelProps> = ({ component, variable, indicator }) => {
+export const HelpPanel: React.FC<HelpPanelProps> = ({ component, variable, indicator, onClose }) => {
   const [level, setLevel] = useState<Level>('indicator');
   useEffect(() => setLevel('indicator'), [indicator.id]);
 
@@ -43,6 +44,19 @@ export const HelpPanel: React.FC<HelpPanelProps> = ({ component, variable, indic
 
   return (
     <aside aria-label="Ayuda contextual" className="rounded-3xl border border-iip-line bg-white p-4 shadow-sm sm:p-5">
+      {onClose && (
+        <div className="mb-3 flex items-center justify-between gap-2 border-b border-iip-line pb-3">
+          <h2 className="text-base font-extrabold text-iip-ink">Ayuda contextual</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Cerrar ayuda"
+            className="iip-focus rounded-xl p-1.5 text-iip-muted hover:bg-iip-bg hover:text-iip-ink"
+          >
+            <X className="h-5 w-5" aria-hidden="true" />
+          </button>
+        </div>
+      )}
       <div
         role="tablist"
         aria-label="Nivel de ayuda"
@@ -66,12 +80,12 @@ export const HelpPanel: React.FC<HelpPanelProps> = ({ component, variable, indic
             aria-selected={level === id}
             aria-controls="help-panel"
             onClick={() => setLevel(id)}
-            className={`iip-focus flex items-center justify-center gap-1.5 rounded-xl px-2 py-2.5 text-sm font-bold transition-colors ${
+            className={`iip-focus flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 rounded-xl px-1.5 py-2 text-[11px] font-bold leading-tight transition-colors sm:text-sm ${
               level === id ? 'bg-iip-yellow text-iip-ink shadow-sm' : 'text-iip-muted hover:bg-white'
             }`}
           >
             <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span className="truncate">{label}</span>
+            <span>{label}</span>
           </button>
         ))}
       </div>

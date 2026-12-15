@@ -156,11 +156,14 @@ export const visibleLoopFields = (q: FormQuestion, entryAnswers?: Record<string,
   return fields.filter((f) => isLoopFieldActive(f, fields, entryAnswers));
 };
 
-/** En preguntas `share_info` (Sí/No + soporte), el campo de soporte solo aplica si marcó Sí. */
+/** En preguntas `share_info` (Sí/No + soporte), el campo de soporte solo aplica si marcó Sí. En `multi_field`, evalúa dependencias locales entre campos. */
 export const activeQuestionFields = (q: FormQuestion, answers: Record<string, any>): FormField[] => {
   const fields = visibleFields(q);
   if (kindOf(q) === 'share_info' && fields.length >= 2) {
     return answers[fields[0].id] === true ? fields : [fields[0]];
+  }
+  if (fields.length > 1) {
+    return fields.filter((f) => isLoopFieldActive(f, fields, answers));
   }
   return fields;
 };
