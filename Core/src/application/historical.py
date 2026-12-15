@@ -48,7 +48,7 @@ from domain.services.errors import (
     HistoricalForbiddenError,
 )
 from application.submissions import SubmissionAppService
-from domain.services.numeric_rules import numeric_bounds, numeric_range_error
+from domain.services.numeric_rules import numeric_range_error, numeric_spec
 from domain.services.submissions import SubmissionService
 from infrastructure.repositories.forms import FormRepository
 from schemas.historical import (
@@ -173,7 +173,7 @@ def _build_structure(form: Form, sections: list) -> Structure:
                                         (c.id, c.code, c.label, c.text_input)
                                         for c in sorted(f.field_choices, key=lambda c: c.display_order)
                                     ],
-                                    numeric_bounds(
+                                    numeric_spec(
                                         {r.rule.code: r.rule_value for r in f.field_rules if r.rule}
                                     )
                                     if f.field_type.code == "numeric"

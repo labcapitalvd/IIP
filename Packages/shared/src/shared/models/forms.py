@@ -45,6 +45,8 @@ class CardTemplate(Base):
     label: Mapped[str] = column_short_text(length=255)
     description: Mapped[str | None] = column_long_text(nullable=True)
     helper: Mapped[str] = column_long_text(nullable=True)
+    min_entries: Mapped[Optional[int]] = column_integer(nullable=True)
+    max_entries: Mapped[Optional[int]] = column_integer(nullable=True)
     updated_at: Mapped[datetime] = column_updated_at()
 
     question: Mapped["Question"] = relationship(
@@ -138,6 +140,7 @@ class FieldChoice(Base):
     label: Mapped[str] = column_short_text(length=255)
     description: Mapped[str | None] = column_long_text(nullable=True)
     display_order: Mapped[int] = column_integer(default=0)
+    is_exclusive: Mapped[bool] = column_bool(default=False)
 
     updated_at: Mapped[datetime] = column_updated_at()
 

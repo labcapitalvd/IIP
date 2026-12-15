@@ -6,6 +6,7 @@ import { coreService } from '../../../services/coreService';
 import { computeFileSha256 } from '../../../services/driveUpload';
 import { useFormSubmission } from '../../../context/FormSubmissionContext';
 import { unpackMultiChoice, unpackSingleChoice } from '../../../utils/formTree';
+import { numericStep } from '../../../utils/guidedForm';
 import { FileAccessActions } from '../../common/FileAccessActions';
 
 interface FieldInputProps {
@@ -514,7 +515,7 @@ export const FieldInput: React.FC<FieldInputProps> = ({ field, value, onChange, 
         )}
         {(field.choices ?? []).map((c) => {
           const on = selected.includes(c.id);
-          const atLimit = !on && maxChoices != null && selected.length >= maxChoices;
+          const atLimit = !on && !c.is_exclusive && maxChoices != null && selected.length >= maxChoices;
           return (
             <div key={c.id} className="space-y-1.5">
               <Option
@@ -524,9 +525,16 @@ export const FieldInput: React.FC<FieldInputProps> = ({ field, value, onChange, 
                 disabled={atLimit}
                 label={c.label}
                 onChange={() => {
-                  if (!on && maxChoices != null && selected.length >= maxChoices) return;
-                  const nextIds = on ? selected.filter((x) => x !== c.id) : [...selected, c.id];
-                  emitMulti(nextIds, otherTexts);
+                  if (!on && !c.is_exclusive && maxChoices != null && selected.length >= maxChoices) return;
+                  let nextIds: string[];
+                  if (on) nextIds = selected.filter((x) => x !== c.id);
+                  else if (c.is_exclusive) nextIds = [c.id];
+                  else nextIds = [...selected.filter((x) => !(field.choices ?? []).find((o) => o.id === x)?.is_exclusive), c.id];
+                  const kept: Record<string, string> = {};
+                  nextIds.forEach((id) => {
+                    if (otherTexts[id]) kept[id] = otherTexts[id];
+                  });
+                  emitMulti(nextIds, kept);
                 }}
               />
               {on && c.text_input && (
@@ -555,9 +563,10 @@ export const FieldInput: React.FC<FieldInputProps> = ({ field, value, onChange, 
         <input
           id={domId}
           type="number"
-          inputMode="decimal"
+          inputMode={field.numeric_kind === 'integer' ? 'numeric' : 'decimal'}
           min={field.min_value ?? 0}
           max={field.max_value}
+          step={numericStep(field)}
           value={value ?? ''}
           onChange={(e) => onChange(e.target.value === '' ? '' : Number(e.target.value))}
           placeholder={field.placeholder || '0'}

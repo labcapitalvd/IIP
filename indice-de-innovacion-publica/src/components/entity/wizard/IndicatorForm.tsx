@@ -331,9 +331,16 @@ export const IndicatorForm: React.FC<{ indicator: FormSection }> = ({ indicator 
               ) : (
                 <ul className="space-y-3">{mine.map((e, i) => renderCard(q, e, i, mine.length > 1))}</ul>
               )}
-              <button type="button" onClick={() => addCardEntry(q.id, q.card_template.id)} className="iip-focus flex items-center gap-1.5 rounded-xl bg-iip-yellow px-3.5 py-2 text-sm font-bold text-iip-ink hover:bg-iip-yellow-600">
-                <Plus className="h-4 w-4" aria-hidden="true" /> Agregar registro
-              </button>
+              {q.card_template.max_entries != null && mine.length >= q.card_template.max_entries ? (
+                <p className="text-sm text-iip-muted">Alcanzó el máximo de {q.card_template.max_entries} registro(s).</p>
+              ) : (
+                <button type="button" onClick={() => addCardEntry(q.id, q.card_template.id)} className="iip-focus flex items-center gap-1.5 rounded-xl bg-iip-yellow px-3.5 py-2 text-sm font-bold text-iip-ink hover:bg-iip-yellow-600">
+                  <Plus className="h-4 w-4" aria-hidden="true" /> Agregar registro
+                </button>
+              )}
+              {(q.card_template.min_entries ?? 0) > 0 && (
+                <p className="text-xs text-iip-muted">Mínimo {q.card_template.min_entries} registro(s){q.card_template.max_entries != null ? ` · máximo ${q.card_template.max_entries}` : ''}.</p>
+              )}
             </section>
           );
         }
