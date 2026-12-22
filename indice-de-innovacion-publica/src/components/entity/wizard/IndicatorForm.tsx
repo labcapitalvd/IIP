@@ -5,6 +5,7 @@ import { FormQuestion, FormSection } from '../../../types';
 import { allQuestions, formatLoopCardTitle, isLoopShareInfoPair, kindOf, numberQuestions, questionDeps, questionLoopRefs, unpackMultiChoice } from '../../../utils/formTree';
 import { activeQuestionFields, activeQuestions, isFilled, visibleFields, visibleLoopFields } from '../../../utils/guidedForm';
 import { FieldInput } from './FieldInput';
+import { QuestionHelp } from './QuestionHelp';
 
 type CardEntry = { id: string; title: string; answers: Record<string, any>; parent_id?: string | null };
 
@@ -278,7 +279,7 @@ export const IndicatorForm: React.FC<{ indicator: FormSection }> = ({ indicator 
               {required && <span className="ml-1 text-rose-600" aria-hidden="true">*</span>}
             </h3>
             {q.description && <p className="text-sm text-iip-muted">{q.description}</p>}
-            {q.help_text && <p className="text-sm text-iip-navy-700">{q.help_text}</p>}
+            <QuestionHelp helpText={q.help_text} />
           </div>
         );
 

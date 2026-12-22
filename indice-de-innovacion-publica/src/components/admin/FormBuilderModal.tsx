@@ -15,6 +15,7 @@ import { coreService } from '../../services/coreService';
 import { FormSubmissionProvider } from '../../context/FormSubmissionContext';
 import { useFormEditorSync, type EditorDraftPayload } from '../../hooks/useFormEditorSync';
 import { GuidedDiagnostic } from '../entity/wizard/GuidedDiagnostic';
+import { QuestionHelpEditor } from './QuestionHelpEditor';
 import {
   X,
   Loader2,
@@ -1187,16 +1188,12 @@ const QuestionEditor: React.FC<{
             </div>
           </div>
 
-          <div>
-            <label className={labelCls}>Texto de ayuda</label>
-            <AutoTextarea
-              rows={1}
-              className={`${inputCls} min-h-[38px]`}
-              value={question.help_text ?? ''}
-              onChange={(e) => onChange({ ...question, help_text: e.target.value })}
-              placeholder="Opcional"
-            />
-          </div>
+          <QuestionHelpEditor
+            question={question}
+            onChange={(help_text) => onChange({ ...question, help_text })}
+            inputCls={inputCls}
+            labelCls={labelCls}
+          />
 
           <div className="grid grid-cols-1 sm:grid-cols-[7.5rem_minmax(0,1fr)] gap-3 p-3 rounded-xl bg-emerald-50/50 border border-emerald-200">
             <div>
