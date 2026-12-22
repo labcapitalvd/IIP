@@ -128,32 +128,57 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode; previ
   // Initialize draft from localStorage for this user/actor
   const storageKey = `iip_draft_${user?.actor_id || user?.id || 'guest'}_${activeForm.id}`;
 
+  // En vista previa sincroniza tarjetas reactivamente cuando cambia el esquema en el editor.
   useEffect(() => {
-    if (isPreview) {
-      // En modo prueba no toca localStorage; solo siembra tarjeta inicial vacía en bucles nuevos sin romper ediciones previas.
-      activeForm.sections.forEach((sec) => {
-        sec.questions?.forEach((q) => {
-          if (q.card_template.is_repeatable && questionLoopRefs(q).length === 0) {
-            setCardEntries((prev) => {
-              if (!prev[q.id] || prev[q.id].length === 0) {
-                return {
-                  ...prev,
-                  [q.id]: [
-                    {
-                      id: `card-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`,
-                      title: formatLoopCardTitle(q.card_template.label, 0),
-                      answers: {},
-                    },
-                  ],
-                };
-              }
-              return prev;
-            });
+    if (!isPreview) return;
+    setCardEntries((prev) => {
+      const formQs = allQuestions(activeForm);
+      const repeatableById = new Map(
+        formQs.filter((q) => q.card_template.is_repeatable).map((q) => [q.id, q])
+      );
+      let changed = false;
+      const next: Record<string, CardEntryItem[]> = {};
+
+      for (const [qid, list] of Object.entries(prev)) {
+        const q = repeatableById.get(qid);
+        if (!q) {
+          changed = true;
+          continue;
+        }
+        const titleField = q.card_template.field_groups
+          .flatMap((g) => g.fields)
+          .find((f) => f.is_card_title);
+        const updated = list.map((entry, idx) => {
+          const rawTitle = titleField ? entry.answers?.[titleField.id] : undefined;
+          const nextTitle = formatLoopCardTitle(q.card_template.label, idx, rawTitle);
+          if (entry.title !== nextTitle) {
+            changed = true;
+            return { ...entry, title: nextTitle };
           }
+          return entry;
         });
-      });
-      return;
-    }
+        next[qid] = updated;
+      }
+
+      for (const q of repeatableById.values()) {
+        if (questionLoopRefs(q).length === 0 && (!next[q.id] || next[q.id].length === 0)) {
+          changed = true;
+          next[q.id] = [
+            {
+              id: `card-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`,
+              title: formatLoopCardTitle(q.card_template.label, 0),
+              answers: {},
+            },
+          ];
+        }
+      }
+
+      return changed ? next : prev;
+    });
+  }, [isPreview, activeForm]);
+
+  useEffect(() => {
+    if (isPreview) return;
     const saved = localStorage.getItem(storageKey);
     if (saved) {
       try {
