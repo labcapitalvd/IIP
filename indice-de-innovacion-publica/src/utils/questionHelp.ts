@@ -71,14 +71,21 @@ export function parseQuestionHelp(raw?: string | null): QuestionHelpData {
     } else if (mode === 'example') {
       if (!trimmed) continue;
       const itemText = trimmed.startsWith('- ') ? trimmed.slice(2).trim() : trimmed;
-      const colonIdx = itemText.indexOf(': ');
-      if (colonIdx > 0 && colonIdx <= 90) {
+      if (itemText.endsWith(':')) {
         currentRows.push({
-          label: itemText.slice(0, colonIdx).trim(),
-          value: itemText.slice(colonIdx + 2).trim(),
+          label: itemText.slice(0, -1).trim(),
+          value: '',
         });
       } else {
-        currentRows.push({ value: itemText });
+        const colonIdx = itemText.indexOf(': ');
+        if (colonIdx > 0 && colonIdx <= 90) {
+          currentRows.push({
+            label: itemText.slice(0, colonIdx).trim(),
+            value: itemText.slice(colonIdx + 2).trim(),
+          });
+        } else {
+          currentRows.push({ value: itemText });
+        }
       }
     }
   }
@@ -118,7 +125,9 @@ export function serializeQuestionHelp(data: QuestionHelpData): string {
   }
 
   validExamples.forEach((ex, idx) => {
-    const rowLines = ex.rows.map((r) => (r.label ? `- ${r.label}: ${r.value}` : `- ${r.value}`));
+    const rowLines = ex.rows.map((r) =>
+      r.label ? (r.value ? `- ${r.label}: ${r.value}` : `- ${r.label}:`) : `- ${r.value}`
+    );
     parts.push(`Ejemplo ${idx + 1}:\n${rowLines.join('\n')}`);
   });
 
