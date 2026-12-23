@@ -386,6 +386,24 @@ export const coreService = {
     return data;
   },
 
+  async createFormRaw(payload: unknown): Promise<{ id: string; code: string; label: string; description: string | null; updated_at?: string }> {
+    const { data } = await apiClient.request('core', '/public/forms', {
+      method: 'POST',
+      body: payload,
+      requiresAuth: true,
+    });
+    return data;
+  },
+
+  async updateFormRaw(formId: string, payload: unknown): Promise<{ id: string; code: string; updated_at?: string }> {
+    const { data } = await apiClient.request('core', `/public/forms/${formId}`, {
+      method: 'PUT',
+      body: payload,
+      requiresAuth: true,
+    });
+    return data;
+  },
+
   /** GET /public/forms — todos los formularios del backend, más recientes primero. */
   async listForms(): Promise<FormSummary[]> {
     const { data } = await apiClient.request<FormSummary[]>('core', '/public/forms', {
