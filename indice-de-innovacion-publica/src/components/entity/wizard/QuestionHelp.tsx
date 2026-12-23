@@ -99,18 +99,33 @@ export const QuestionHelp: React.FC<QuestionHelpProps> = ({ helpText }) => {
                         {isOpen && (
                           <div className="border-t border-slate-100 px-3 py-2.5 text-xs text-slate-700">
                             <dl className="space-y-1">
-                              {ex.rows.map((row, rIdx) => (
-                                <div key={rIdx} className="leading-relaxed">
-                                  {row.label ? (
-                                    <>
-                                      <dt className="inline font-semibold text-slate-900">{row.label}: </dt>
-                                      <dd className="inline whitespace-pre-line text-slate-700">{row.value}</dd>
-                                    </>
-                                  ) : (
-                                    <dd className="whitespace-pre-line text-slate-700">{row.value}</dd>
-                                  )}
-                                </div>
-                              ))}
+                              {(() => {
+                                let inGroup = false;
+                                return ex.rows.map((row, rIdx) => {
+                                  if (row.label && !row.value) {
+                                    inGroup = true;
+                                    return (
+                                      <div key={rIdx} className="leading-relaxed">
+                                        <dt className="font-semibold text-slate-900">{row.label}:</dt>
+                                      </div>
+                                    );
+                                  }
+                                  if (row.label && row.value) {
+                                    inGroup = false;
+                                    return (
+                                      <div key={rIdx} className="leading-relaxed">
+                                        <dt className="inline font-semibold text-slate-900">{row.label}: </dt>
+                                        <dd className="inline whitespace-pre-line text-slate-700">{row.value}</dd>
+                                      </div>
+                                    );
+                                  }
+                                  return (
+                                    <div key={rIdx} className={`leading-relaxed ${inGroup ? 'pl-3' : ''}`}>
+                                      <dd className="whitespace-pre-line text-slate-700">{row.value}</dd>
+                                    </div>
+                                  );
+                                });
+                              })()}
                             </dl>
                           </div>
                         )}

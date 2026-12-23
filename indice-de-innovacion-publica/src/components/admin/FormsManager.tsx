@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import {
   Layers,
   Code2,
   Download,
+  Upload,
   Copy,
   Check,
   Send,
@@ -38,6 +39,8 @@ import {
   countVariables,
   formWeight,
   formatWeight,
+  normalizeCodes,
+  toCreateFormRequest,
   weightIsComplete,
 } from '../../utils/formTree';
 
@@ -71,7 +74,107 @@ export const FormsManager: React.FC<FormsManagerProps> = ({ onGoToAssign }) => {
   const [copied, setCopied] = useState(false);
   const [isCheckingEdit, setIsCheckingEdit] = useState(false);
   const [isPosting, setIsPosting] = useState(false);
+  const [isImportingJson, setIsImportingJson] = useState(false);
   const [postResult, setPostResult] = useState<{ success: boolean; message: string } | null>(null);
+  const jsonInputRef = useRef<HTMLInputElement>(null);
+
+  const isCreateRequestPayload = (raw: any): boolean => {
+    const firstQ = raw?.sections?.[0]?.children?.[0]?.children?.[0]?.questions?.[0];
+    return Boolean(firstQ && ('is_loop' in firstQ || 'helper' in firstQ));
+  };
+
+  const handleImportJsonFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setPostResult(null);
+    let parsed: any;
+    try {
+      parsed = JSON.parse(await file.text());
+    } catch {
+      setPostResult({ success: false, message: 'El archivo seleccionado no es un JSON válido.' });
+      return;
+    }
+
+    if (!parsed || typeof parsed !== 'object' || !parsed.code || !parsed.label || !Array.isArray(parsed.sections)) {
+      setPostResult({
+        success: false,
+        message: 'El JSON no tiene la estructura esperada de formulario (requiere code, label y sections).',
+      });
+      return;
+    }
+
+    const code = String(parsed.code).trim().toUpperCase();
+    const rawId = typeof parsed.id === 'string' && parsed.id.trim() ? parsed.id.trim() : null;
+    const byId = rawId ? forms.find((f) => f.id === rawId) : undefined;
+    const byCode = forms.find((f) => f.code.trim().toUpperCase() === code);
+
+    if (byId && byCode && byCode.id !== byId.id) {
+      setPostResult({
+        success: false,
+        message: `Conflicto de código: el ID ${byId.id} ya existe, pero el código ${code} pertenece a otro formulario (${byCode.id}).`,
+      });
+      return;
+    }
+
+    const target = byId ?? byCode;
+    setIsImportingJson(true);
+    try {
+      if (target) {
+        const status = await coreService.getFormStatus(target.code).catch(() => null);
+        if (status?.has_submissions) {
+          setPostResult({
+            success: false,
+            message: `No se puede sobrescribir «${target.label}» (${target.code}) porque ya tiene respuestas registradas.`,
+          });
+          return;
+        }
+        if (status?.edition_closed_at) {
+          setPostResult({
+            success: false,
+            message: `La edición de «${target.label}» (${target.code}) está cerrada.`,
+          });
+          return;
+        }
+        const matchMsg = byId
+          ? `Se encontró el formulario existente por ID (${target.id} • ${target.code}).`
+          : `No coincidió ningún ID${rawId ? ` (${rawId})` : ''}, pero ya existe un formulario con código ${target.code} (${target.id}).`;
+        if (!confirm(`${matchMsg}\n\n¿Desea sobrescribir completamente «${target.label}» con este JSON?`)) {
+          return;
+        }
+      }
+
+      const rawPayload = isCreateRequestPayload(parsed)
+        ? parsed
+        : toCreateFormRequest(normalizeCodes(parsed as IIPForm));
+
+      let savedId: string;
+      if (target) {
+        const res = await coreService.updateFormRaw(target.id, rawPayload);
+        savedId = res.id || target.id;
+      } else {
+        const res = await coreService.createFormRaw(rawPayload);
+        savedId = res.id;
+      }
+
+      await refreshData();
+      setActiveFormById(savedId);
+      setPostResult({
+        success: true,
+        message: target
+          ? `Formulario «${parsed.label}» (${code}) actualizado correctamente (ID: ${savedId}).`
+          : `Formulario «${parsed.label}» (${code}) importado y creado correctamente (ID: ${savedId}).`,
+      });
+    } catch (err: any) {
+      setPostResult({
+        success: false,
+        message: err?.message || 'Error al importar el JSON en el servidor.',
+      });
+    } finally {
+      setIsImportingJson(false);
+    }
+  };
 
   const toggleSection = (id: string) => {
     setExpandedSections((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -196,7 +299,28 @@ export const FormsManager: React.FC<FormsManagerProps> = ({ onGoToAssign }) => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            ref={jsonInputRef}
+            type="file"
+            accept=".json,application/json"
+            onChange={handleImportJsonFile}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={() => jsonInputRef.current?.click()}
+            disabled={isImportingJson}
+            className="px-4 py-2.5 bg-white hover:bg-slate-50 text-slate-800 font-semibold text-xs rounded-xl border border-slate-200 shadow-xs transition-colors flex items-center gap-1.5 disabled:opacity-50"
+          >
+            {isImportingJson ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600" />
+            ) : (
+              <Upload className="w-3.5 h-3.5 text-amber-600" />
+            )}
+            <span>Importar JSON</span>
+          </button>
+
           <a
             href={FORM_NEW_ROUTE}
             target="_blank"
