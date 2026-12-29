@@ -20,6 +20,7 @@ export interface AuthUser {
   role: UserRole;
   actor_id?: string; // If role is 'entity', linked to specific Actor
   actor_label?: string;
+  resource_role_code?: string | null;
   actor_segment_label?: string;
   is_active?: boolean;
   approval_status?: 'pending' | 'approved' | 'rejected';
@@ -62,6 +63,7 @@ export interface EntityAssignment {
   form_description?: string;
   actor_id?: string;
   actor_label?: string;
+  resource_role_code?: string | null;
   assigned_at: string;
   due_date?: string;
   notes?: string;
@@ -70,9 +72,29 @@ export interface EntityAssignment {
   submission_id?: string;
   /** Componentes que la entidad eligió responder (null/ausente = aún no ha elegido). */
   selected_component_ids?: string[] | null;
+  responsible_indicator_ids?: string[];
   /** Última solicitud de modificación de la entidad para este formulario ya enviado. */
   reopen_status?: ReopenStatus | null;
   reopen_note?: string | null;
+}
+
+export interface AssignmentTeamMember {
+  user_id: string;
+  user_name: string;
+  user_email: string;
+  resource_role_code: string;
+}
+
+export interface IndicatorResponsibility {
+  indicator_id: string;
+  user_id: string;
+  user_name: string;
+  updated_at: string;
+}
+
+export interface AssignmentTeam {
+  members: AssignmentTeamMember[];
+  responsibilities: IndicatorResponsibility[];
 }
 
 export type ReopenStatus = 'pending' | 'approved' | 'rejected';
@@ -98,6 +120,7 @@ export interface CreateEntityUserPayload {
   email: string;
   password?: string;
   actor_id: string;
+  resource_role_code: 'owner' | 'editor';
   actor_label?: string;
   contact_person?: string;
   phone?: string;
@@ -302,6 +325,8 @@ export interface QuestionDependency {
 
 export interface FormQuestion {
   id: string;
+  /** Id del indicador que contiene la pregunta (se conserva al aplanar el formulario de entidad). */
+  indicator_id?: string;
   code: string;
   label: string;
   description?: string | null;
@@ -642,6 +667,7 @@ export interface EntitySubmission {
   /** Etiquetas y valores legibles por campo (vienen del detalle del servidor). */
   field_labels?: Record<string, string>;
   display_values?: Record<string, string>;
+  answer_provenance?: Record<string, { updated_at: string; updated_by_name?: string | null }>;
   /** true cuando raw_answers / card_entries ya se cargaron del servidor. */
   detail_loaded?: boolean;
   completion_percentage: number;

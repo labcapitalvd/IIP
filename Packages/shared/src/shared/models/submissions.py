@@ -58,6 +58,9 @@ class Answer(Base):
     )
     discriminator: Mapped[str] = column_short_text(length=50, nullable=False)
     updated_at: Mapped[datetime] = column_updated_at()
+    updated_by_user_id: Mapped[UUID | None] = column_fk(
+        target=f"{TargetTable.USERS.fq_name}.id", ondelete="SET NULL", nullable=True
+    )
 
     # Relationships
     submission: Mapped["Submission"] = relationship(

@@ -28,6 +28,34 @@ class RequestSelectComponents(BaseSchema):
     component_ids: list[UUID] = Field(min_length=1, description="Ids de los componentes elegidos.")
 
 
+class RequestIndicatorResponsibility(BaseSchema):
+    indicator_id: UUID
+    user_id: UUID
+
+
+class RequestSetIndicatorResponsibilities(BaseSchema):
+    responsibilities: list[RequestIndicatorResponsibility]
+
+
+class ResponseAssignmentMember(BaseSchema):
+    user_id: UUID
+    user_name: str
+    user_email: str
+    resource_role_code: str
+
+
+class ResponseIndicatorResponsibility(BaseSchema):
+    indicator_id: UUID
+    user_id: UUID
+    user_name: str
+    updated_at: datetime
+
+
+class ResponseAssignmentTeam(BaseSchema):
+    members: list[ResponseAssignmentMember]
+    responsibilities: list[ResponseIndicatorResponsibility]
+
+
 ##############################################################################################
 # Responses
 ##############################################################################################
@@ -43,6 +71,7 @@ class ResponseAssignment(BaseSchema):
     form_description: str | None = None
     actor_id: UUID | None = None
     actor_label: str | None = None
+    resource_role_code: str | None = None
     assigned_at: datetime
     due_date: date | None = None
     notes: str | None = None
@@ -52,6 +81,7 @@ class ResponseAssignment(BaseSchema):
     selected_component_ids: list[UUID] | None = Field(
         default=None, description="Componentes elegidos por la entidad; null si aún no elige."
     )
+    responsible_indicator_ids: list[UUID] = Field(default_factory=list)
     reopen_status: Literal["pending", "approved", "rejected"] | None = Field(
         default=None, description="Última solicitud de modificación de la entidad para este formulario."
     )

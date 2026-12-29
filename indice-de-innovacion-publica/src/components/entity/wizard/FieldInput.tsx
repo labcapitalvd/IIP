@@ -6,7 +6,7 @@ import { coreService } from '../../../services/coreService';
 import { computeFileSha256 } from '../../../services/driveUpload';
 import { useFormSubmission } from '../../../context/FormSubmissionContext';
 import { unpackMultiChoice, unpackSingleChoice } from '../../../utils/formTree';
-import { numericStep } from '../../../utils/guidedForm';
+import { numericRuleError, numericStep } from '../../../utils/guidedForm';
 import { FileAccessActions } from '../../common/FileAccessActions';
 
 interface FieldInputProps {
@@ -62,6 +62,7 @@ interface UploadedFileRef {
   id: string;
   filename: string;
   size?: number;
+  mime_type?: string;
   filehash?: string;
 }
 
@@ -73,6 +74,7 @@ const toFileList = (v: any): UploadedFileRef[] => {
       id: String(item.id),
       filename: String(item.filename || 'Soporte adjunto'),
       size: item.size,
+      mime_type: item.mime_type ? String(item.mime_type) : undefined,
       filehash: item.filehash ? String(item.filehash) : undefined,
     }));
 };
@@ -87,7 +89,7 @@ const FileControl: React.FC<{
   a11y: Record<string, unknown>;
   loopName?: string;
 }> = ({ field, domId, value, onChange, borderCls, a11y, loopName }) => {
-  const { isPreview } = useFormSubmission();
+  const { isPreview, isSavingDraft, hasUnsavedChanges, lastDraftSavedAt } = useFormSubmission();
   const abortRef = useRef<AbortController | null>(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -189,6 +191,7 @@ const FileControl: React.FC<{
               id: `preview-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
               filename: file.name,
               size: file.size,
+              mime_type: file.type || 'application/octet-stream',
               filehash: hash ?? undefined,
             };
             current = maxFiles === 1 ? [ref] : [...current, ref];
@@ -208,6 +211,7 @@ const FileControl: React.FC<{
             id: up.id,
             filename: up.filename,
             size: up.size,
+            mime_type: up.mime_type || file.type || 'application/octet-stream',
             filehash: up.filehash ?? hash ?? undefined,
           };
           current = maxFiles === 1 ? [ref] : [...current, ref];
@@ -300,6 +304,9 @@ const FileControl: React.FC<{
               <span className="min-w-0 flex-1 truncate text-[15px] font-semibold text-iip-ink">
                 {item.filename}
               </span>
+              <span className="text-xs font-medium text-iip-muted">
+                {item.mime_type || 'Tipo no disponible'}{item.size != null ? ` · ${formatBytes(item.size)}` : ''}
+              </span>
               {item.id.startsWith('preview-') ? (
                 <span className="rounded-md bg-amber-50 border border-amber-200 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
                   Simulado (modo prueba)
@@ -385,6 +392,18 @@ const FileControl: React.FC<{
         </div>
       )}
 
+      {files.length > 0 && !isPreview && (
+        <p role="status" aria-live="polite" className="text-xs font-semibold text-iip-navy-700">
+          {isSavingDraft
+            ? 'Soporte cargado. Guardando la respuesta en el borrador…'
+            : hasUnsavedChanges
+              ? 'Soporte cargado. Guarde el borrador para conservar la respuesta.'
+              : lastDraftSavedAt
+                ? `Respuesta y soporte guardados en el borrador a las ${lastDraftSavedAt.toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' })}.`
+                : 'Soporte cargado. La respuesta aún no está confirmada en el borrador.'}
+        </p>
+      )}
+
       <p id={`${domId}-hint`} className="text-xs text-iip-muted">
         {[
           formats ? `Formatos: ${formats}` : '',
@@ -396,7 +415,7 @@ const FileControl: React.FC<{
         {(formats || field.max_file_size || maxFiles > 1) ? '. ' : ''}
         {isPreview
           ? 'Modo de prueba: este archivo es solo de simulación y no se sube al servidor.'
-          : 'Recuerda hacer clic en «Guardar borrador» para conservar este soporte en el servidor.'}
+          : 'La carga del archivo y el guardado de la respuesta son pasos distintos; confirme el estado del borrador antes de salir.'}
       </p>
       {localError && (
         <p role="alert" className="flex items-center gap-1.5 text-sm font-semibold text-rose-700">
@@ -410,15 +429,16 @@ const FileControl: React.FC<{
 
 export const FieldInput: React.FC<FieldInputProps> = ({ field, value, onChange, error, domId, hideLabel, loopName }) => {
   const errId = `${domId}-err`;
-  const hasError = !!error;
+  const type = field.field_type_code;
+  const shownError = error ?? (type === 'numeric' ? numericRuleError(field, value) ?? undefined : undefined);
+  const hasError = !!shownError;
   const a11y = {
     'aria-required': field.is_required || undefined,
     'aria-invalid': hasError || undefined,
-    'aria-describedby': hasError ? errId : undefined,
+    'aria-describedby': [type === 'numeric' ? `${domId}-numeric-hint` : undefined, hasError ? errId : undefined].filter(Boolean).join(' ') || undefined,
     ...(hideLabel && field.label ? { 'aria-label': field.label } : {}),
   };
   const borderCls = hasError ? 'border-rose-400 bg-rose-50/50' : 'border-iip-line';
-  const type = field.field_type_code;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const syncTextareaHeight = useCallback(() => {
@@ -475,8 +495,13 @@ export const FieldInput: React.FC<FieldInputProps> = ({ field, value, onChange, 
               />
               {checked && c.text_input && (
                 <div className="pl-7">
+                  <label htmlFor={`${domId}-${c.id}-other-text`} className="mb-1 block text-xs font-semibold text-iip-ink">
+                    Especifique {c.label.toLowerCase().startsWith('otra') ? 'otra respuesta' : `para «${c.label}»`}
+                    {c.text_input.is_required && <span className="ml-1 text-rose-600" aria-hidden="true">*</span>}
+                  </label>
                   <input
                     type="text"
+                    id={`${domId}-${c.id}-other-text`}
                     value={otherText}
                     aria-label={c.text_input.placeholder || `Especifique para ${c.label}`}
                     maxLength={c.text_input.max_length ?? undefined}
@@ -539,8 +564,13 @@ export const FieldInput: React.FC<FieldInputProps> = ({ field, value, onChange, 
               />
               {on && c.text_input && (
                 <div className="pl-7">
+                  <label htmlFor={`${domId}-${c.id}-other-text`} className="mb-1 block text-xs font-semibold text-iip-ink">
+                    Especifique {c.label.toLowerCase().startsWith('otra') ? 'otra respuesta' : `para «${c.label}»`}
+                    {c.text_input.is_required && <span className="ml-1 text-rose-600" aria-hidden="true">*</span>}
+                  </label>
                   <input
                     type="text"
+                    id={`${domId}-${c.id}-other-text`}
                     value={otherTexts[c.id] ?? ''}
                     aria-label={c.text_input.placeholder || `Especifique para ${c.label}`}
                     maxLength={c.text_input.max_length ?? undefined}
@@ -600,11 +630,18 @@ export const FieldInput: React.FC<FieldInputProps> = ({ field, value, onChange, 
     <div id={`${domId}-wrap`} className="scroll-mt-24 scroll-mb-28">
       {isGroup ? label : label && <label htmlFor={domId}>{label}</label>}
       {field.help_text && <p className="mb-2 text-xs text-iip-muted">{field.help_text}</p>}
+      {type === 'numeric' && (
+        <p id={`${domId}-numeric-hint`} className="mb-2 text-xs font-medium text-iip-muted">
+          Mínimo: {(field.min_value ?? 0).toLocaleString('es-CO')}{field.unit ? ` ${field.unit}` : ''}
+          {field.max_value != null && <> · Máximo: {field.max_value.toLocaleString('es-CO')}{field.unit ? ` ${field.unit}` : ''}</>}
+          {field.numeric_kind === 'integer' ? ' · Solo números enteros' : field.decimals != null ? ` · Hasta ${field.decimals} decimales` : ''}
+        </p>
+      )}
       {control}
       {hasError && (
         <p id={errId} role="alert" className="mt-1.5 flex items-center gap-1.5 text-sm font-semibold text-rose-700">
           <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-          {error}
+          {shownError}
         </p>
       )}
     </div>

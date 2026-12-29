@@ -35,6 +35,13 @@ function formatAnswerFallback(val: unknown): string {
   return String(val);
 }
 
+const formatProvenance = (item?: { updated_at: string; updated_by_name?: string | null }) => {
+  if (!item) return null;
+  const timestamp = Date.parse(item.updated_at);
+  const when = Number.isNaN(timestamp) ? '' : new Date(timestamp).toLocaleString('es-CO');
+  return `Última edición por ${item.updated_by_name || 'cuenta no disponible'}${when ? ` · ${when}` : ''}`;
+};
+
 interface SubmissionsHistoryViewProps {
   onBack: () => void;
   onContinueEditing: () => void;
@@ -241,6 +248,7 @@ export const SubmissionsHistoryView: React.FC<SubmissionsHistoryViewProps> = ({
                               </div>
                               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-600 pt-1">
                                 {Object.entries(entry.answers).map(([fieldKey, val]) => {
+                                  const provenance = formatProvenance(selectedSub.answer_provenance?.[`${entry.id}_${fieldKey}`]);
                                   const fileList = Array.isArray(val)
                                     ? val.filter((x) => x && typeof x === 'object' && 'id' in x && x.id)
                                     : val && typeof val === 'object' && 'id' in (val as any) && (val as any).id
@@ -261,6 +269,7 @@ export const SubmissionsHistoryView: React.FC<SubmissionsHistoryViewProps> = ({
                                       ) : (
                                         <span className="font-medium text-slate-800">{entry.display?.[fieldKey] ?? formatAnswerFallback(val)}</span>
                                       )}
+                                      {provenance && <span className="mt-1 block text-[10px] text-slate-500">{provenance}</span>}
                                     </div>
                                   );
                                 })}
@@ -280,6 +289,7 @@ export const SubmissionsHistoryView: React.FC<SubmissionsHistoryViewProps> = ({
                     </h4>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       {Object.entries(selectedSub.raw_answers).map(([fKey, val]) => {
+                        const provenance = formatProvenance(selectedSub.answer_provenance?.[fKey]);
                         const fileList = Array.isArray(val)
                           ? val.filter((x) => x && typeof x === 'object' && 'id' in x && x.id)
                           : val && typeof val === 'object' && 'id' in (val as any) && (val as any).id
@@ -302,6 +312,7 @@ export const SubmissionsHistoryView: React.FC<SubmissionsHistoryViewProps> = ({
                                 {selectedSub.display_values?.[fKey] ?? formatAnswerFallback(val)}
                               </span>
                             )}
+                            {provenance && <span className="mt-1 block text-[10px] text-slate-500">{provenance}</span>}
                           </div>
                         );
                       })}

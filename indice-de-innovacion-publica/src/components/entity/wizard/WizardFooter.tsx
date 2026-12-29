@@ -14,9 +14,11 @@ interface Props {
   hasUnsavedChanges: boolean;
   savedAt: Date | null;
   saveError: string | null;
+  saveConflict?: boolean;
   onPrev: () => void;
   onNext: () => void;
   onSave: () => void;
+  onReloadCurrent?: () => void;
 }
 
 const time = (d: Date) => formatShortSavedAt(d) ?? '';
@@ -32,9 +34,11 @@ export const WizardFooter: React.FC<Props> = ({
   hasUnsavedChanges,
   savedAt,
   saveError,
+  saveConflict = false,
   onPrev,
   onNext,
   onSave,
+  onReloadCurrent,
 }) => {
   const statusText = isPreview
     ? ''
@@ -63,9 +67,9 @@ export const WizardFooter: React.FC<Props> = ({
       </button>
 
       <div className="order-last w-full min-w-0 flex-1 basis-full md:order-none md:basis-auto">
-        <p className="text-sm font-semibold text-iip-ink">Indicador {position} de {total}</p>
-        <div className="flex items-center gap-3">
-          <IipProgress value={progress} label="Progreso del diligenciamiento" />
+        <p className="text-sm font-semibold text-iip-ink">Indicador {position} de {total} · Avance de respuestas</p>
+        <div className="flex items-center gap-3" aria-label="Porcentaje de preguntas obligatorias respondidas">
+          <IipProgress value={progress} label="Preguntas obligatorias respondidas" />
           <span className="w-12 text-right text-sm font-bold text-iip-ink">{progress}%</span>
         </div>
       </div>
@@ -89,6 +93,16 @@ export const WizardFooter: React.FC<Props> = ({
                   >
                     <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Reintentar
                   </button>
+                  {saveConflict && onReloadCurrent && (
+                    <button
+                      type="button"
+                      onClick={onReloadCurrent}
+                      disabled={isSaving}
+                      className="iip-focus inline-flex items-center gap-1 rounded-lg border border-iip-navy/30 bg-iip-sky px-2 py-1 font-bold text-iip-navy hover:bg-iip-sky/70 disabled:opacity-60"
+                    >
+                      Recargar versión actual
+                    </button>
+                  )}
                 </>
               ) : isSaving ? (
                 <span className="flex items-center gap-1 font-semibold text-iip-navy">

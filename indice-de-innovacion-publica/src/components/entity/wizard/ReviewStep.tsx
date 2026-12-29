@@ -27,6 +27,7 @@ interface Props {
   onBack: () => void;
   onSubmit: () => void;
   isPreview?: boolean;
+  canSubmit?: boolean;
 }
 
 const AnswerValue: React.FC<{ field: FormField; value: any }> = ({ field, value }) => {
@@ -79,6 +80,7 @@ export const ReviewStep: React.FC<Props> = ({
   onBack,
   onSubmit,
   isPreview = false,
+  canSubmit = true,
 }) => {
   const fullRefs = allRefs ?? refs;
   const contextQs = allFormQuestions ?? fullRefs.flatMap((r) => r.indicator.questions ?? []);
@@ -87,7 +89,7 @@ export const ReviewStep: React.FC<Props> = ({
   const missingComponents = fullRefs
     .filter((r, i, all) => !selectedCompIds.has(r.component.id) && all.findIndex((x) => x.component.id === r.component.id) === i)
     .map((r) => r.component);
-  const pct = progressOf(fullRefs, state);
+  const pct = progressOf(refs, state, contextQs);
   const components = refs.filter((r, i, all) => all.findIndex((x) => x.component.id === r.component.id) === i).map((r) => r.component);
 
   const [openComponents, setOpenComponents] = useState<Set<string>>(() => new Set(components.map((c) => c.id)));
@@ -104,8 +106,9 @@ export const ReviewStep: React.FC<Props> = ({
   return (
     <section aria-labelledby="rev-title" className="mx-auto w-full max-w-4xl rounded-3xl border border-iip-line bg-white p-5 shadow-sm sm:p-8">
       <h2 id="rev-title" className="text-2xl font-extrabold text-iip-ink">Revisión antes del envío</h2>
+      <p className="mt-2 text-sm text-iip-muted">Avance de respuestas obligatorias activas en los componentes seleccionados.</p>
       <div className="mt-3 flex items-center gap-3">
-        <IipProgress value={pct} label="Indicadores completos" tone={pendingAll.length ? 'yellow' : 'green'} />
+        <IipProgress value={pct} label="Preguntas obligatorias respondidas" tone={pendingAll.length ? 'yellow' : 'green'} />
         <span className="w-12 text-right text-sm font-bold text-iip-ink">{pct}%</span>
       </div>
 
@@ -282,9 +285,10 @@ export const ReviewStep: React.FC<Props> = ({
         <button type="button" onClick={onBack} className="iip-focus flex items-center gap-2 rounded-xl border-2 border-iip-line px-5 py-3 text-[15px] font-bold text-iip-ink hover:bg-iip-bg">
           <ArrowLeft className="h-5 w-5" aria-hidden="true" /> Volver al diligenciamiento
         </button>
-        <button type="button" onClick={onSubmit} disabled={!isPreview && pendingAll.length > 0} className="iip-focus flex items-center gap-2 rounded-xl bg-iip-yellow px-6 py-3 text-[15px] font-extrabold text-iip-ink shadow-sm hover:bg-iip-yellow-600 disabled:cursor-not-allowed disabled:opacity-50">
+        {canSubmit && <button type="button" onClick={onSubmit} disabled={!isPreview && pendingAll.length > 0} className="iip-focus flex items-center gap-2 rounded-xl bg-iip-yellow px-6 py-3 text-[15px] font-extrabold text-iip-ink shadow-sm hover:bg-iip-yellow-600 disabled:cursor-not-allowed disabled:opacity-50">
           <Send className="h-5 w-5" aria-hidden="true" /> {isPreview ? 'Simular envío' : 'Revisar y enviar'}
-        </button>
+        </button>}
+        {!canSubmit && <p role="status" className="rounded-xl bg-iip-sky px-4 py-3 text-sm font-semibold text-iip-navy">Su responsabilidad se guarda como borrador. El Owner coordina la revisión completa y el envío del formulario.</p>}
       </div>
     </section>
   );

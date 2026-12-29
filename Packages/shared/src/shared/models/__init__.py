@@ -37,6 +37,7 @@ from .grading import Criterion, FormResult, Grade, QuestionResult, Result, Secti
 from .interactions import Comment, CommentType, Notification, NotificationType
 from .links import (
     MultiChoiceOptionLink,
+    AssignmentIndicatorResponsibility,
     ResourceRolePermissionLink,
     SystemRolePermissionLink,
     UserActorLink,
@@ -112,6 +113,7 @@ __all__ = [
     "UserSystemRoleLink",
     "UserActorLink",
     "UserFormAssignment",
+    "AssignmentIndicatorResponsibility",
     "SubmissionReopenRequest",
     "MultiChoiceOptionLink",
     # Reference

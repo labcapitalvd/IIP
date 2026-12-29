@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import List
 from uuid import UUID
 
@@ -143,6 +144,7 @@ async def create_submission(
     as_draft: bool = Query(
         False, description="true guarda un borrador (reemplaza el anterior); false radica el envío."
     ),
+    expected_updated_at: datetime | None = Query(None),
     ctx: AccessContext = Depends(),
     service: SubmissionAppService = Depends(get_submission_service),
 ):
@@ -160,9 +162,11 @@ async def create_submission(
         form_id=str(form_id),
         data=answers,
         as_draft=as_draft,
+        expected_updated_at=expected_updated_at,
     )
     return ResponseSubmissionCreated(
         message=f"submission {form_id} created.",
         submission_id=submission.id,
         submission_status="draft" if as_draft else "submitted",
+        updated_at=submission.updated_at,
     )

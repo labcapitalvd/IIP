@@ -6,6 +6,7 @@ import {
   ActorSegment,
   ActorSegmentCreatePayload,
   EntityAssignment,
+  AssignmentTeam,
   ReopenRequest,
   ReopenStatus,
   FormAssignment,
@@ -43,9 +44,11 @@ interface AnswerApi {
   type?: string;
   value?: unknown;
   display: string;
+  updated_at: string;
+  updated_by_name?: string | null;
   other_text?: string | null;
   other_texts?: Record<string, string> | null;
-  files?: Array<{ id: string; filename: string; filehash?: string | null }> | null;
+  files?: Array<{ id: string; filename: string; filehash?: string | null; size?: number | null; mime_type?: string | null }> | null;
 }
 
 const rawAnswerValue = (a: AnswerApi): any => {
@@ -56,6 +59,8 @@ const rawAnswerValue = (a: AnswerApi): any => {
         id: String(f.id),
         filename: f.filename,
         ...(f.filehash ? { filehash: f.filehash } : {}),
+        ...(f.size != null ? { size: f.size } : {}),
+        ...(f.mime_type ? { mime_type: f.mime_type } : {}),
       }));
       return mapped.length === 1 ? mapped[0] : mapped;
     }
@@ -110,10 +115,12 @@ const mapSubmissionDetail = (d: SubmissionDetailApi): EntitySubmission => {
   const field_labels: Record<string, string> = {};
   const display_values: Record<string, string> = {};
   const raw_answers: Record<string, any> = {};
+  const answer_provenance: NonNullable<EntitySubmission['answer_provenance']> = {};
   d.answers.forEach((a) => {
     field_labels[a.field_id] = a.field_label;
     display_values[a.field_id] = a.display;
     raw_answers[a.field_id] = rawAnswerValue(a);
+    answer_provenance[a.field_id] = { updated_at: a.updated_at, updated_by_name: a.updated_by_name ?? null };
   });
   const card_entries: NonNullable<EntitySubmission['card_entries']> = {};
   d.cards.forEach((c) => {
@@ -123,6 +130,7 @@ const mapSubmissionDetail = (d: SubmissionDetailApi): EntitySubmission => {
       field_labels[a.field_id] = a.field_label;
       answers[a.field_id] = rawAnswerValue(a);
       display[a.field_id] = a.display;
+      answer_provenance[`${c.id}_${a.field_id}`] = { updated_at: a.updated_at, updated_by_name: a.updated_by_name ?? null };
     });
     (card_entries[c.question_id] ??= []).push({
       id: c.id,
@@ -139,6 +147,7 @@ const mapSubmissionDetail = (d: SubmissionDetailApi): EntitySubmission => {
     card_entries,
     field_labels,
     display_values,
+    answer_provenance,
     detail_loaded: true,
   };
 };
@@ -185,6 +194,27 @@ export const coreService = {
       body: { component_ids: componentIds },
       requiresAuth: true,
     });
+  },
+
+  async getAssignmentTeam(assignmentId: string): Promise<AssignmentTeam> {
+    const { data } = await apiClient.request<AssignmentTeam>(
+      'core',
+      `/public/forms/assignments/${assignmentId}/responsibilities`,
+      { method: 'GET', requiresAuth: true }
+    );
+    return data;
+  },
+
+  async setAssignmentResponsibilities(
+    assignmentId: string,
+    responsibilities: Array<{ indicator_id: string; user_id: string }>
+  ): Promise<AssignmentTeam> {
+    const { data } = await apiClient.request<AssignmentTeam>(
+      'core',
+      `/public/forms/assignments/${assignmentId}/responsibilities`,
+      { method: 'PUT', body: { responsibilities }, requiresAuth: true }
+    );
+    return data;
   },
 
   /** POST /public/submissions/forms/{formId}/reopen-requests — la entidad pide modificar un envío. */
@@ -677,13 +707,18 @@ export const coreService = {
   async submitForm(
     formId: string,
     payload: SubmissionItem[],
-    asDraft = false
-  ): Promise<{ message: string; submission_id: string; submission_status: 'draft' | 'submitted' }> {
+    asDraft = false,
+    expectedUpdatedAt?: string | null
+  ): Promise<{ message: string; submission_id: string; submission_status: 'draft' | 'submitted'; updated_at: string }> {
     const { data } = await apiClient.request<{
       message: string;
       submission_id: string;
       submission_status: 'draft' | 'submitted';
-    }>('core', `/public/submissions/forms/${formId}${asDraft ? '?as_draft=true' : ''}`, {
+      updated_at: string;
+    }>('core', `/public/submissions/forms/${formId}?${[
+      asDraft ? 'as_draft=true' : '',
+      expectedUpdatedAt ? `expected_updated_at=${encodeURIComponent(expectedUpdatedAt)}` : '',
+    ].filter(Boolean).join('&')}`, {
       method: 'POST',
       body: payload,
       requiresAuth: true,

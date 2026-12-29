@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
 import { FormIcon } from '../../common/formIcons';
+import { FormQuestion } from '../../../types';
 import { AnswerState, IndicatorRef, progressOf, refsOfComponent, refsOfVariable } from '../../../utils/guidedForm';
 import { IipProgress } from './ProgressBar';
 
@@ -8,17 +9,18 @@ interface Props {
   refs: IndicatorRef[];
   current: IndicatorRef;
   state: AnswerState;
+  allFormQuestions: FormQuestion[];
   /** Posición (1-based) de cada componente dentro del formulario completo. */
   componentNumber: (componentId: string) => number;
   onGo: (index: number) => void;
 }
 
 /** Panel lateral: componente activo con su progreso, y sus variables. */
-export const ComponentSidebar: React.FC<Props> = ({ refs, current, state, componentNumber, onGo }) => {
+export const ComponentSidebar: React.FC<Props> = ({ refs, current, state, allFormQuestions, componentNumber, onGo }) => {
   const [mobileOpen, setMobileOpen] = useState(false);
   const component = current.component;
   const compRefs = refsOfComponent(refs, component.id);
-  const compPct = progressOf(compRefs, state);
+  const compPct = progressOf(compRefs, state, allFormQuestions);
 
   const variables = compRefs.filter((r, i, all) => all.findIndex((x) => x.variable.id === r.variable.id) === i);
   const components = refs.filter((r, i, all) => all.findIndex((x) => x.component.id === r.component.id) === i);
@@ -36,7 +38,7 @@ export const ComponentSidebar: React.FC<Props> = ({ refs, current, state, compon
           </div>
         </div>
         <div className="mt-4">
-          <p className="text-sm font-semibold text-iip-ink">Progreso del componente</p>
+          <p className="text-sm font-semibold text-iip-ink">Respuestas obligatorias del componente</p>
           <div className="mt-1 flex items-center gap-3">
             <IipProgress value={compPct} label={`Progreso del componente ${component.label}`} />
             <span className="w-12 text-right text-sm font-bold text-iip-ink">{compPct}%</span>
@@ -62,7 +64,7 @@ export const ComponentSidebar: React.FC<Props> = ({ refs, current, state, compon
             {variables.map((v, i) => {
               const vRefs = refsOfVariable(refs, v.variable.id);
               const active = v.variable.id === current.variable.id;
-              const done = vRefs.length > 0 && progressOf(vRefs, state) === 100;
+              const done = vRefs.length > 0 && progressOf(vRefs, state, allFormQuestions) === 100;
               return (
                 <li key={v.variable.id}>
                   <button

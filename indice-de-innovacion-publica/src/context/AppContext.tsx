@@ -423,9 +423,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       phone: payload.phone,
     });
     const fresh = await authService.listUsers();
-    setUsers(fresh);
-    const newUser = fresh.find((u) => u.username === payload.username.toLowerCase().trim());
+    let newUser = fresh.find((u) => u.username === payload.username.toLowerCase().trim());
     if (!newUser) throw new Error('El usuario se creó pero no se pudo recuperar del servidor.');
+    const createdUserId = newUser.id;
+    await authService.updateUser(createdUserId, { resource_role_code: payload.resource_role_code });
+    const withRole = await authService.listUsers();
+    newUser = withRole.find((u) => u.id === createdUserId) ?? newUser;
+    setUsers(withRole);
 
     // Si se pidió asignar un formulario al crear el usuario, se guarda en el servidor.
     if (payload.assign_form_id) {
@@ -446,6 +450,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       is_active: updates.is_active,
       contact_person: updates.contact_person,
       phone: updates.phone,
+      resource_role_code: updates.resource_role_code as 'owner' | 'editor' | undefined,
     });
     setUsers((prev) => prev.map((u) => (u.id === id ? { ...u, ...updates } : u)));
   }, []);

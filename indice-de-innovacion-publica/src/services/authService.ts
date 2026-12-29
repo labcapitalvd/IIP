@@ -16,6 +16,7 @@ export function mapMeToAuthUser(me: MeResponse): AuthUser {
     role: me.system_roles.includes('admin') ? 'admin' : 'entity',
     actor_id: primaryActorLink?.actor_id,
     actor_label: primaryActorLink?.actor_label,
+    resource_role_code: primaryActorLink?.resource_role,
     is_active: me.is_active,
     approval_status: 'approved',
     contact_person: me.name || undefined,
@@ -34,6 +35,7 @@ export interface UserListItem {
   actor_id?: string;
   actor_label?: string;
   actor_segment_label?: string;
+  resource_role_code?: string | null;
   contact_person?: string;
   phone?: string;
 }
@@ -47,6 +49,7 @@ export function mapListItemToAuthUser(u: UserListItem): AuthUser {
     actor_id: u.actor_id,
     actor_label: u.actor_label,
     actor_segment_label: u.actor_segment_label,
+    resource_role_code: u.resource_role_code,
     is_active: u.is_active,
     approval_status: u.is_active ? 'approved' : 'rejected',
     created_at: u.updated_at,
@@ -68,7 +71,7 @@ export const authService = {
   /** PUT /public/auth/users/{id} — activar/desactivar o editar contacto. */
   async updateUser(
     id: string,
-    body: { is_active?: boolean; contact_person?: string; phone?: string }
+    body: { is_active?: boolean; contact_person?: string; phone?: string; resource_role_code?: 'owner' | 'editor' }
   ): Promise<void> {
     await apiClient.request('auth', `/public/auth/users/${id}`, {
       method: 'PUT',

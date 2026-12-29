@@ -13,9 +13,11 @@ export const STAGES: { id: WizardStage; label: string }[] = [
 
 interface StepperProps {
   current: WizardStage;
+  onNavigate?: (stage: WizardStage) => void;
+  disabledStages?: WizardStage[];
 }
 
-export const Stepper: React.FC<StepperProps> = ({ current }) => {
+export const Stepper: React.FC<StepperProps> = ({ current, onNavigate, disabledStages = [] }) => {
   const currentIdx = STAGES.findIndex((s) => s.id === current);
   return (
     <nav aria-label="Etapas del diligenciamiento" className="bg-white px-4 pb-3 pt-4 sm:px-6">
@@ -35,7 +37,13 @@ export const Stepper: React.FC<StepperProps> = ({ current }) => {
                   aria-hidden="true"
                 />
               )}
-              <div className="relative z-10 flex flex-col items-center gap-1.5 select-none">
+              <button
+                type="button"
+                className={`relative z-10 flex flex-col items-center gap-1.5 select-none rounded-lg px-1 ${done && onNavigate ? 'cursor-pointer hover:text-iip-navy focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-iip-navy' : 'cursor-default'}`}
+                disabled={!done || current === 'done' || !onNavigate || disabledStages.includes(s.id)}
+                onClick={() => onNavigate?.(s.id)}
+                aria-label={done ? `Volver a ${s.label}` : s.label}
+              >
                 <span
                   className={`flex h-9 w-9 items-center justify-center rounded-full text-sm font-bold ${
                     done ? 'bg-iip-green text-white' : active ? 'bg-iip-yellow text-iip-ink ring-4 ring-iip-yellow/30' : 'bg-slate-200 text-slate-500'
@@ -47,11 +55,12 @@ export const Stepper: React.FC<StepperProps> = ({ current }) => {
                 <span className="sr-only">
                   {s.label} ({done ? 'completado' : active ? 'paso actual' : 'pendiente'})
                 </span>
-              </div>
+              </button>
             </li>
           );
         })}
       </ol>
+      <p className="mt-1 text-center text-xs font-semibold text-iip-muted">Etapa {currentIdx + 1} de {STAGES.length}</p>
       <p className="mt-1 text-center text-xs font-bold text-iip-ink sm:hidden">{STAGES[currentIdx].label}</p>
     </nav>
   );
