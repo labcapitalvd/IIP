@@ -6,7 +6,7 @@ import { coreService } from '../../../services/coreService';
 import { computeFileSha256 } from '../../../services/driveUpload';
 import { useFormSubmission } from '../../../context/FormSubmissionContext';
 import { unpackMultiChoice, unpackSingleChoice } from '../../../utils/formTree';
-import { numericStep } from '../../../utils/guidedForm';
+import { numericRuleError, numericStep } from '../../../utils/guidedForm';
 import { FileAccessActions } from '../../common/FileAccessActions';
 
 interface FieldInputProps {
@@ -410,11 +410,12 @@ const FileControl: React.FC<{
 
 export const FieldInput: React.FC<FieldInputProps> = ({ field, value, onChange, error, domId, hideLabel, loopName }) => {
   const errId = `${domId}-err`;
-  const hasError = !!error;
+  const shownError = error ?? (type === 'numeric' ? numericRuleError(field, value) ?? undefined : undefined);
+  const hasError = !!shownError;
   const a11y = {
     'aria-required': field.is_required || undefined,
     'aria-invalid': hasError || undefined,
-    'aria-describedby': hasError ? errId : undefined,
+    'aria-describedby': [type === 'numeric' ? `${domId}-numeric-hint` : undefined, hasError ? errId : undefined].filter(Boolean).join(' ') || undefined,
     ...(hideLabel && field.label ? { 'aria-label': field.label } : {}),
   };
   const borderCls = hasError ? 'border-rose-400 bg-rose-50/50' : 'border-iip-line';
@@ -600,11 +601,18 @@ export const FieldInput: React.FC<FieldInputProps> = ({ field, value, onChange, 
     <div id={`${domId}-wrap`} className="scroll-mt-24 scroll-mb-28">
       {isGroup ? label : label && <label htmlFor={domId}>{label}</label>}
       {field.help_text && <p className="mb-2 text-xs text-iip-muted">{field.help_text}</p>}
+      {type === 'numeric' && (
+        <p id={`${domId}-numeric-hint`} className="mb-2 text-xs font-medium text-iip-muted">
+          Mínimo: {(field.min_value ?? 0).toLocaleString('es-CO')}{field.unit ? ` ${field.unit}` : ''}
+          {field.max_value != null && <> · Máximo: {field.max_value.toLocaleString('es-CO')}{field.unit ? ` ${field.unit}` : ''}</>}
+          {field.numeric_kind === 'integer' ? ' · Solo números enteros' : field.decimals != null ? ` · Hasta ${field.decimals} decimales` : ''}
+        </p>
+      )}
       {control}
       {hasError && (
         <p id={errId} role="alert" className="mt-1.5 flex items-center gap-1.5 text-sm font-semibold text-rose-700">
           <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-          {error}
+          {shownError}
         </p>
       )}
     </div>
