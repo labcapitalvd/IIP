@@ -476,8 +476,13 @@ export const FieldInput: React.FC<FieldInputProps> = ({ field, value, onChange, 
               />
               {checked && c.text_input && (
                 <div className="pl-7">
+                  <label htmlFor={`${domId}-${c.id}-other-text`} className="mb-1 block text-xs font-semibold text-iip-ink">
+                    Especifique {c.label.toLowerCase().startsWith('otra') ? 'otra respuesta' : `para «${c.label}»`}
+                    {c.text_input.is_required && <span className="ml-1 text-rose-600" aria-hidden="true">*</span>}
+                  </label>
                   <input
                     type="text"
+                    id={`${domId}-${c.id}-other-text`}
                     value={otherText}
                     aria-label={c.text_input.placeholder || `Especifique para ${c.label}`}
                     maxLength={c.text_input.max_length ?? undefined}
@@ -540,8 +545,13 @@ export const FieldInput: React.FC<FieldInputProps> = ({ field, value, onChange, 
               />
               {on && c.text_input && (
                 <div className="pl-7">
+                  <label htmlFor={`${domId}-${c.id}-other-text`} className="mb-1 block text-xs font-semibold text-iip-ink">
+                    Especifique {c.label.toLowerCase().startsWith('otra') ? 'otra respuesta' : `para «${c.label}»`}
+                    {c.text_input.is_required && <span className="ml-1 text-rose-600" aria-hidden="true">*</span>}
+                  </label>
                   <input
                     type="text"
+                    id={`${domId}-${c.id}-other-text`}
                     value={otherTexts[c.id] ?? ''}
                     aria-label={c.text_input.placeholder || `Especifique para ${c.label}`}
                     maxLength={c.text_input.max_length ?? undefined}
