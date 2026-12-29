@@ -59,6 +59,7 @@ export const Stepper: React.FC<StepperProps> = ({ current, onNavigate }) => {
           );
         })}
       </ol>
+      <p className="mt-1 text-center text-xs font-semibold text-iip-muted">Etapa {currentIdx + 1} de {STAGES.length}</p>
       <p className="mt-1 text-center text-xs font-bold text-iip-ink sm:hidden">{STAGES[currentIdx].label}</p>
     </nav>
   );

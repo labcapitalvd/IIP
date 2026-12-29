@@ -142,7 +142,8 @@ export const GuidedDiagnostic: React.FC<Props> = ({
   const refs = useMemo(() => buildIndicatorRefs(rawForm, selectedComponentIds), [rawForm, selectedComponentIds]);
   const allRefs = useMemo(() => buildIndicatorRefs(rawForm, null), [rawForm]);
   const state = useMemo(() => ({ answers, cardEntries }), [answers, cardEntries]);
-  const overall = useMemo(() => progressOf(refs, state), [refs, state]);
+  const formQuestions = useMemo(() => allQuestions(rawForm), [rawForm]);
+  const overall = useMemo(() => progressOf(refs, state, formQuestions), [refs, state, formQuestions]);
   const safeIndex = Math.min(index, Math.max(refs.length - 1, 0));
   const current = refs[safeIndex];
   const hasSelection = !!selectedComponentIds?.length;
@@ -329,7 +330,7 @@ export const GuidedDiagnostic: React.FC<Props> = ({
         {effectiveStage === 'fill' &&
           (current ? (
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-[280px_minmax(0,1fr)] xl:grid-cols-[300px_minmax(0,1fr)]">
-              <ComponentSidebar refs={refs} current={current} state={state} componentNumber={componentNumber} onGo={go} />
+              <ComponentSidebar refs={refs} current={current} state={state} allFormQuestions={formQuestions} componentNumber={componentNumber} onGo={go} />
 
               <section aria-labelledby="indicator-title" className="min-w-0 rounded-3xl border border-iip-line bg-white p-5 shadow-sm sm:p-7">
                 <div
@@ -408,7 +409,7 @@ export const GuidedDiagnostic: React.FC<Props> = ({
             refs={refs}
             allRefs={allRefs}
             state={state}
-            allFormQuestions={allQuestions(ctx.activeForm)}
+            allFormQuestions={formQuestions}
             componentNumber={componentNumber}
             isPreview={isPreview}
             onEdit={(i, qId) => go(i, true, qId)}

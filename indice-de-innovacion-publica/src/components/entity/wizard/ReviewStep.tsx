@@ -87,7 +87,7 @@ export const ReviewStep: React.FC<Props> = ({
   const missingComponents = fullRefs
     .filter((r, i, all) => !selectedCompIds.has(r.component.id) && all.findIndex((x) => x.component.id === r.component.id) === i)
     .map((r) => r.component);
-  const pct = progressOf(fullRefs, state);
+  const pct = progressOf(refs, state, contextQs);
   const components = refs.filter((r, i, all) => all.findIndex((x) => x.component.id === r.component.id) === i).map((r) => r.component);
 
   const [openComponents, setOpenComponents] = useState<Set<string>>(() => new Set(components.map((c) => c.id)));
@@ -104,8 +104,9 @@ export const ReviewStep: React.FC<Props> = ({
   return (
     <section aria-labelledby="rev-title" className="mx-auto w-full max-w-4xl rounded-3xl border border-iip-line bg-white p-5 shadow-sm sm:p-8">
       <h2 id="rev-title" className="text-2xl font-extrabold text-iip-ink">Revisión antes del envío</h2>
+      <p className="mt-2 text-sm text-iip-muted">Avance de respuestas obligatorias activas en los componentes seleccionados.</p>
       <div className="mt-3 flex items-center gap-3">
-        <IipProgress value={pct} label="Indicadores completos" tone={pendingAll.length ? 'yellow' : 'green'} />
+        <IipProgress value={pct} label="Preguntas obligatorias respondidas" tone={pendingAll.length ? 'yellow' : 'green'} />
         <span className="w-12 text-right text-sm font-bold text-iip-ink">{pct}%</span>
       </div>
 

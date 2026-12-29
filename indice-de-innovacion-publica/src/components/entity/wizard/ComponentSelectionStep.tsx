@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { AlertCircle, ArrowRight, Check, Loader2 } from 'lucide-react';
 import { FormIcon } from '../../common/formIcons';
 import { FormSection } from '../../../types';
-import { getIndicators, getVariables, questionFields } from '../../../utils/formTree';
+import { allQuestions, getIndicators, getVariables, questionFields } from '../../../utils/formTree';
 import { AnswerState, buildIndicatorRefs, progressOf, refsOfComponent } from '../../../utils/guidedForm';
 import { IipProgress } from './ProgressBar';
 
@@ -67,7 +67,7 @@ export const ComponentSelectionStep: React.FC<Props> = ({ components, initialSel
           const on = selected.includes(c.id);
           const variables = getVariables(c);
           const indicators = variables.reduce((n, v) => n + (getIndicators(v).length || (v.questions?.length ? 1 : 0)), 0);
-          const pct = progressOf(refsOfComponent(buildIndicatorRefs({ sections: components } as any, [c.id]), c.id), state);
+          const pct = progressOf(refsOfComponent(buildIndicatorRefs({ sections: components } as any, [c.id]), c.id), state, allQuestions({ sections: components } as any));
           return (
             <li key={c.id}>
               <label
@@ -107,7 +107,10 @@ export const ComponentSelectionStep: React.FC<Props> = ({ components, initialSel
       )}
 
       <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm font-semibold text-iip-ink" role="status" aria-live="polite">{selected.length} de {components.length} componente(s) seleccionado(s)</p>
+        <div>
+          <p className="text-sm font-semibold text-iip-ink" role="status" aria-live="polite">{selected.length} de {components.length} componente(s) seleccionado(s)</p>
+          <p className="mt-1 max-w-xl text-xs text-iip-muted">El porcentaje cuenta preguntas obligatorias activas. Al cambiar esta selección, también cambia la base del cálculo.</p>
+        </div>
         <button
           type="button"
           onClick={confirm}
