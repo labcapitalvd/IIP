@@ -7,8 +7,14 @@ from shared.db import UnitOfWork
 from shared.enums import SystemRolesEnum
 from shared.models import (
     Actor,
+    Answer,
+    AnswerCardEntry,
     AssignmentIndicatorResponsibility,
+    CardTemplate,
+    Field,
+    FieldGroup,
     Form,
+    Question,
     ResourceRole,
     Section,
     SectionType,
@@ -39,10 +45,6 @@ from schemas.assignments import (
     ResponseAssignmentTeam,
     ResponseIndicatorResponsibility,
 )
-
-# Porcentaje mostrado según el estado del radicado de la entidad para ese formulario.
-_DRAFT_PROGRESS = 50
-
 
 class AssignmentAppService:
     """Asignación de formularios IIP a usuarios de entidad y consulta de lo asignado."""
@@ -75,7 +77,12 @@ class AssignmentAppService:
         return requester_link.actor_id
 
     @staticmethod
-    async def _progress(session, actor: Actor | None, form_id: UUID):
+    async def _progress(
+        session,
+        actor: Actor | None,
+        form_id: UUID,
+        selected_component_ids: list[UUID] | None = None,
+    ):
         """(estado, porcentaje, radicado) de la entidad para ese formulario."""
         if actor is None:
             return "pending", 0, None
@@ -92,7 +99,91 @@ class AssignmentAppService:
             )
         )
         if status_code == "draft":
-            return "in_progress", _DRAFT_PROGRESS, submission
+            sections = (
+                await session.execute(
+                    select(Section.id, Section.parent_id).where(Section.form_id == form_id)
+                )
+            ).all()
+            parent_by_section = {section_id: parent_id for section_id, parent_id in sections}
+
+            def component_id(section_id: UUID) -> UUID:
+                while parent_by_section.get(section_id) is not None:
+                    section_id = parent_by_section[section_id]
+                return section_id
+
+            question_rows = (
+                await session.execute(
+                    select(Question.id, Question.section_id, Question.required, Question.is_loop)
+                    .outerjoin(CardTemplate, CardTemplate.question_id == Question.id)
+                    .add_columns(CardTemplate.min_entries)
+                    .where(Question.section_id.in_(parent_by_section))
+                )
+            ).all()
+            field_rows = (
+                await session.execute(
+                    select(Question.id, Field.id, Field.required)
+                    .join(CardTemplate, CardTemplate.question_id == Question.id)
+                    .join(FieldGroup, FieldGroup.card_template_id == CardTemplate.id)
+                    .join(Field, Field.field_group_id == FieldGroup.id)
+                    .where(Question.section_id.in_(parent_by_section))
+                )
+            ).all()
+            fields_by_question: dict[UUID, list[tuple[UUID, bool]]] = {}
+            for question_id, field_id, required in field_rows:
+                fields_by_question.setdefault(question_id, []).append((field_id, required))
+
+            questions = []
+            for question_id, section_id, required, is_loop, min_entries in question_rows:
+                if selected_component_ids is not None and component_id(section_id) not in selected_component_ids:
+                    continue
+                fields = fields_by_question.get(question_id, [])
+                if required or any(field_required for _, field_required in fields):
+                    questions.append((question_id, bool(required), bool(is_loop), min_entries, fields))
+
+            answer_rows = (
+                await session.execute(
+                    select(Answer.field_id, Answer.card_entry_id).where(
+                        Answer.submission_id == submission.id,
+                        Answer.discriminator != "card",
+                    )
+                )
+            ).all()
+            normal_answer_fields = {field_id for field_id, card_entry_id in answer_rows if card_entry_id is None}
+            answer_fields_by_entry: dict[UUID, set[UUID]] = {}
+            for field_id, card_entry_id in answer_rows:
+                if card_entry_id is not None:
+                    answer_fields_by_entry.setdefault(card_entry_id, set()).add(field_id)
+            card_rows = (
+                await session.execute(
+                    select(AnswerCardEntry.id, AnswerCardEntry.question_id).where(
+                        AnswerCardEntry.submission_id == submission.id
+                    )
+                )
+            ).all()
+            cards_by_question: dict[UUID, list[UUID]] = {}
+            for entry_id, question_id in card_rows:
+                cards_by_question.setdefault(question_id, []).append(entry_id)
+
+            complete = 0
+            for question_id, question_required, is_loop, min_entries, fields in questions:
+                required_fields = {field_id for field_id, field_required in fields if field_required}
+                if is_loop:
+                    entries = cards_by_question.get(question_id, [])
+                    minimum = min_entries if min_entries is not None else (1 if question_required else 0)
+                    if entries and len(entries) >= minimum and any(
+                        answer_fields_by_entry.get(entry_id) for entry_id in entries
+                    ) and all(
+                        required_fields.issubset(answer_fields_by_entry.get(entry_id, set()))
+                        for entry_id in entries
+                    ):
+                        complete += 1
+                else:
+                    answered = {field_id for field_id, _ in fields} & normal_answer_fields
+                    if answered and required_fields.issubset(answered):
+                        complete += 1
+
+            percentage = round(complete / len(questions) * 100) if questions else 0
+            return "in_progress", percentage, submission
         return "submitted", 100, submission
 
     @staticmethod
@@ -136,7 +227,9 @@ class AssignmentAppService:
             result: list[ResponseAssignmentAdmin] = []
             for assignment, form, user in rows:
                 actor = actor_by_user.get(user.id)
-                status, pct, submission = await self._progress(session, actor, form.id)
+                status, pct, submission = await self._progress(
+                    session, actor, form.id, assignment.selected_component_ids
+                )
                 segment = actor.actor_segment if actor else None
                 result.append(
                     ResponseAssignmentAdmin(
@@ -244,7 +337,9 @@ class AssignmentAppService:
                         )
                     ).all()
                 )
-                status, pct, submission = await self._progress(session, actor, form.id)
+                status, pct, submission = await self._progress(
+                    session, actor, form.id, assignment.selected_component_ids
+                )
                 reopen_status, reopen_note = await self._reopen(session, actor, form.id)
 
                 result.append(
