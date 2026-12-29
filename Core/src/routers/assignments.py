@@ -10,6 +10,8 @@ from schemas.assignments import (
     RequestSelectComponents,
     ResponseAssignment,
     ResponseAssignmentAdmin,
+    RequestSetIndicatorResponsibilities,
+    ResponseAssignmentTeam,
 )
 
 router = APIRouter(tags=["Asignaciones"], prefix="/forms/assignments")
@@ -17,6 +19,41 @@ router = APIRouter(tags=["Asignaciones"], prefix="/forms/assignments")
 
 def get_assignment_service() -> AssignmentAppService:
     return AssignmentAppService()
+
+
+@router.get(
+    "/{assignment_id}/responsibilities",
+    response_model=ResponseAssignmentTeam,
+    response_model_exclude_none=True,
+    operation_id="get_assignment_responsibilities",
+    summary="Integrantes habilitados y responsables por indicador (Owner de la entidad)",
+)
+async def get_assignment_responsibilities(
+    assignment_id: UUID = Path(),
+    ctx: AccessContext = Depends(),
+    service: AssignmentAppService = Depends(get_assignment_service),
+):
+    claims = get_claims(ctx.access_token)
+    return await service.get_team(requester_id=UUID(claims["sub"]), assignment_id=assignment_id)
+
+
+@router.put(
+    "/{assignment_id}/responsibilities",
+    response_model=ResponseAssignmentTeam,
+    response_model_exclude_none=True,
+    operation_id="set_assignment_responsibilities",
+    summary="Asigna indicadores a editores habilitados de la entidad",
+)
+async def set_assignment_responsibilities(
+    data: RequestSetIndicatorResponsibilities,
+    assignment_id: UUID = Path(),
+    ctx: AccessContext = Depends(),
+    service: AssignmentAppService = Depends(get_assignment_service),
+):
+    claims = get_claims(ctx.access_token)
+    return await service.set_responsibilities(
+        requester_id=UUID(claims["sub"]), assignment_id=assignment_id, data=data
+    )
 
 
 @router.get(

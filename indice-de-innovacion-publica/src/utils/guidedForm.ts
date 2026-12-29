@@ -357,9 +357,26 @@ export const indicatorProgress = (
 const percent = (done: number, all: number) => (all === 0 ? 0 : Math.round((done / all) * 100));
 
 /** % de indicadores completos dentro de un conjunto de referencias. */
-export const progressOf = (refs: IndicatorRef[], state: AnswerState): number => {
-  const allQs = refs.flatMap((r) => r.indicator.questions ?? []);
-  return percent(refs.filter((r) => indicatorProgress(r.indicator, state, allQs).complete).length, refs.length);
+export const progressOf = (refs: IndicatorRef[], state: AnswerState, allFormQuestions?: FormQuestion[]): number => {
+  const context = allFormQuestions ?? refs.flatMap((r) => r.indicator.questions ?? []);
+  const seen = new Set<string>();
+  let total = 0;
+  let complete = 0;
+  for (const ref of refs) {
+    for (const question of activeQuestions(ref.indicator, state.answers, context)) {
+      if (seen.has(question.id)) continue;
+      seen.add(question.id);
+      const fields = activeQuestionFields(question, state.answers);
+      if (!question.is_required && !fields.some((field) => field.is_required)) continue;
+      total += 1;
+      const hasAnswer = question.card_template.is_repeatable
+        ? (state.cardEntries[question.id] ?? []).some((entry) => Object.values(entry.answers).some(isFilled))
+        : fields.some((field) => isFieldFilled(field, state.answers[field.id]));
+      const errors = validateIndicator({ ...ref.indicator, questions: [question] }, state, context);
+      if (hasAnswer && Object.keys(errors).length === 0) complete += 1;
+    }
+  }
+  return percent(complete, total);
 };
 
 export const refsOfComponent = (refs: IndicatorRef[], componentId: string) =>

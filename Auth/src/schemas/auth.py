@@ -85,6 +85,7 @@ class RequestUpdateUser(BaseSchema):
     is_active: bool | None = None
     contact_person: str | None = Field(default=None, min_length=1, max_length=255)
     phone: str | None = Field(default=None, min_length=1, max_length=50)
+    resource_role_code: str | None = Field(default=None, pattern="^(owner|editor)$")
 
 
 class RequestLogin(UsernameSchema, UserPasswordSchema):
@@ -147,5 +148,6 @@ class ResponseUserListItem(UuidSchema):
     actor_id: UUID_STR | None = None
     actor_label: str | None = None
     actor_segment_label: str | None = None
+    resource_role_code: str | None = None
     contact_person: str | None = None
     phone: str | None = None

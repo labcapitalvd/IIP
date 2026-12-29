@@ -58,6 +58,7 @@ export const EntityUsersManager: React.FC<EntityUsersManagerProps> = ({
   const [selectedActorId, setSelectedActorId] = useState(actors[0]?.id || '');
   const [contactPerson, setContactPerson] = useState('');
   const [phone, setPhone] = useState('');
+  const [resourceRoleCode, setResourceRoleCode] = useState<'owner' | 'editor'>('owner');
   const [assignImmediately, setAssignImmediately] = useState(true);
   const [selectedFormId, setSelectedFormId] = useState(forms[0]?.id || '');
   const [dueDate, setDueDate] = useState('2026-09-30');
@@ -116,6 +117,7 @@ export const EntityUsersManager: React.FC<EntityUsersManagerProps> = ({
         actor_label: selectedActor?.label,
         contact_person: contactPerson.trim() || undefined,
         phone: phone.trim() || undefined,
+        resource_role_code: resourceRoleCode,
         assign_form_id: assignImmediately ? selectedFormId : undefined,
         due_date: assignImmediately ? `${dueDate}T23:59:59Z` : undefined,
       };
@@ -392,6 +394,7 @@ export const EntityUsersManager: React.FC<EntityUsersManagerProps> = ({
                 <th className="px-6 py-4">Entidad Distrital Asociada</th>
                 <th className="px-6 py-4">Sector Administrativo</th>
                 <th className="px-6 py-4">Contacto / Teléfono</th>
+                <th className="px-6 py-4">Rol de diligenciamiento</th>
                 <th className="px-6 py-4 text-center">Formularios Asignados</th>
                 <th className="px-6 py-4 text-center">Estado / Autorización</th>
                 <th className="px-6 py-4 text-right">Acciones</th>
@@ -400,7 +403,7 @@ export const EntityUsersManager: React.FC<EntityUsersManagerProps> = ({
             <tbody className="divide-y divide-slate-100 text-slate-700">
               {filteredUsers.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-6 py-12 text-center text-slate-400">
+                  <td colSpan={8} className="px-6 py-12 text-center text-slate-400">
                     No se encontraron usuarios de entidades con los filtros seleccionados.
                   </td>
                 </tr>
@@ -447,6 +450,15 @@ export const EntityUsersManager: React.FC<EntityUsersManagerProps> = ({
                             </div>
                           )}
                         </div>
+                      </td>
+
+                      <td className="px-6 py-4 text-center">
+                        <select aria-label={`Rol de ${user.username}`} value={user.resource_role_code || ''} onChange={(event) => updateEntityUser(user.id, { resource_role_code: event.target.value as 'owner' | 'editor' })} className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px]">
+                          <option value="" disabled>Sin rol</option>
+                          <option value="owner">Owner</option>
+                          <option value="editor">Editor</option>
+                        </select>
+                        <div className="mt-1 text-[9px] text-slate-500">{user.resource_role_code === 'editor' ? 'Responde indicadores asignados' : 'Coordina y asigna'}</div>
                       </td>
 
                       <td className="px-6 py-4 text-center">
@@ -572,6 +584,14 @@ export const EntityUsersManager: React.FC<EntityUsersManagerProps> = ({
                     placeholder="innovacion@planeacionbogota.gov.co"
                     className="w-full text-xs px-3 py-2 border border-slate-300 rounded-xl focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
                   />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Rol de diligenciamiento</label>
+                  <select value={resourceRoleCode} onChange={(e) => setResourceRoleCode(e.target.value as 'owner' | 'editor')} className="w-full text-xs px-3 py-2 border border-slate-300 rounded-xl bg-white">
+                    <option value="owner">Owner: coordina y asigna indicadores</option>
+                    <option value="editor">Editor: responde indicadores asignados</option>
+                  </select>
                 </div>
 
                 <div className="sm:col-span-2">

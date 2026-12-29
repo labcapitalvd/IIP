@@ -59,7 +59,7 @@ class SubmissionRepository(BaseRepository[Submission]):
         return result.scalar_one_or_none()
 
     async def list_for_actor_form(
-        self, actor_id: UUID, form_id: UUID
+        self, actor_id: UUID, form_id: UUID, *, for_update: bool = False
     ) -> list[tuple[Submission, str]]:
         """Existing submissions of this entity for this form, with their status code."""
         stmt = (
@@ -67,4 +67,6 @@ class SubmissionRepository(BaseRepository[Submission]):
             .join(SubmissionStatusType, SubmissionStatusType.id == Submission.status_id)
             .where(Submission.actor_id == actor_id, Submission.form_id == form_id)
         )
+        if for_update:
+            stmt = stmt.with_for_update(of=Submission)
         return [(sub, code) for sub, code in (await self.session.execute(stmt)).all()]

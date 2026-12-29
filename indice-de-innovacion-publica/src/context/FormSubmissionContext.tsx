@@ -52,6 +52,8 @@ interface FormSubmissionContextType {
   /** Componentes elegidos por la entidad (null = aún no eligió: aplican todos). */
   selectedComponentIds: string[] | null;
   setSelectedComponentIds: (ids: string[] | null) => void;
+  /** Indicadores que puede escribir el editor actual; null significa acceso completo de Owner. */
+  setSubmissionIndicatorScope: (ids: string[] | null) => void;
   /** Reemplaza los errores de validación mostrados (clave = field.id, `${card}_${field.id}` o question.id). */
   setFormErrors: (errors: Record<string, string>) => void;
   /** Guarda el borrador en el servidor (POST ?as_draft=true) y devuelve el id del radicado en borrador. */
@@ -103,6 +105,7 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode; previ
   const isPreview = Boolean(previewForm);
   const sourceForm = previewForm ?? rawActiveForm;
   const [selectedComponentIds, setSelectedComponentIds] = useState<string[] | null>(null);
+  const [submissionIndicatorScope, setSubmissionIndicatorScope] = useState<string[] | null>(null);
   const [isSavingDraft, setIsSavingDraft] = useState(false);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [localUpdatedAt, setLocalUpdatedAt] = useState<string | null>(null);
@@ -641,6 +644,7 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode; previ
     const formQs = allQuestions(activeForm);
     activeForm.sections.forEach((sec) => {
       sec.questions?.forEach((q) => {
+        if (submissionIndicatorScope && !submissionIndicatorScope.includes(q.indicator_id ?? '')) return;
         if (!isQuestionActive(q, formQs, answers)) return;
         if (q.card_template.is_repeatable) {
           const entries = cardEntries[q.id] || [];
@@ -676,7 +680,7 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode; previ
     });
 
     return payload;
-  }, [activeForm, answers, cardEntries]);
+  }, [activeForm, answers, cardEntries, submissionIndicatorScope]);
 
   const submitForm = async (): Promise<EntitySubmission> => {
     setIsSubmitting(true);
@@ -706,7 +710,7 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode; previ
       }
 
       // Dispatch to the core service
-      const saved = await coreService.submitForm(activeForm.id, payload);
+      const saved = await coreService.submitForm(activeForm.id, payload, false, localUpdatedAt);
 
       const targetActor = actors.find((a) => a.id === user?.actor_id) || actors[0];
       const targetSegment = segments.find((s) => s.id === targetActor?.actor_segment_id);
@@ -757,8 +761,8 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode; previ
         setHasUnsavedChanges(false);
         return 'preview-draft';
       }
-      const saved = await coreService.submitForm(activeForm.id, compileSubmissionPayload(), true);
-      setLocalUpdatedAt(new Date().toISOString());
+      const saved = await coreService.submitForm(activeForm.id, compileSubmissionPayload(), true, localUpdatedAt);
+      setLocalUpdatedAt(saved.updated_at);
       setHasUnsavedChanges(false);
       return saved.submission_id;
     } finally {
@@ -828,6 +832,7 @@ export const FormSubmissionProvider: React.FC<{ children: React.ReactNode; previ
         loadSubmissionForReview,
         selectedComponentIds,
         setSelectedComponentIds,
+        setSubmissionIndicatorScope,
         setFormErrors: setErrors,
         saveDraft,
         isSavingDraft,
