@@ -236,6 +236,22 @@ export const GuidedDiagnostic: React.FC<Props> = ({
     }
   };
 
+  const navigateToStage = async (next: WizardStage) => {
+    if (next === 'done' || next === effectiveStage) return;
+    setSaveError(null);
+    if (!isPreview && ctx.hasUnsavedChanges) {
+      try {
+        await ctx.saveDraft();
+        onProgressChanged();
+      } catch (e: any) {
+        setSaveError(e?.message || 'No se pudo guardar el borrador. Permanece en esta etapa e inténtelo de nuevo.');
+        return;
+      }
+    }
+    setStage(next);
+    window.scrollTo({ top: 0 });
+  };
+
   const confirmSelection = async (ids: string[]) => {
     if (!isPreview) {
       await coreService.selectAssignmentComponents(assignment.id, ids);
@@ -294,11 +310,14 @@ export const GuidedDiagnostic: React.FC<Props> = ({
       ) : (
         <WizardHeader onExit={onExit} dueDate={assignment.due_date} status={effectiveStage === 'done' ? 'submitted' : assignment.status} />
       )}
-      <Stepper current={effectiveStage} />
+      <Stepper current={effectiveStage} onNavigate={navigateToStage} />
 
       <main className="mx-auto w-full min-w-0 max-w-[1500px] flex-1 px-4 py-4 pb-28 sm:px-6">
         {restoring && (
           <p role="status" className="mb-3 flex items-center gap-2 text-sm text-iip-muted"><Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Recuperando su borrador…</p>
+        )}
+        {saveError && effectiveStage !== 'fill' && (
+          <p role="alert" className="mb-3 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm font-semibold text-rose-700">{saveError}</p>
         )}
 
         {effectiveStage === 'info' && <GeneralInfoStep assignment={assignment} form={rawForm} onContinue={() => setStage('components')} />}
@@ -320,6 +339,7 @@ export const GuidedDiagnostic: React.FC<Props> = ({
                   }`}
                 >
                   <nav aria-label="Ubicación actual" className="flex min-w-0 flex-wrap items-center gap-1.5 text-sm">
+                    {!isPreview && <button type="button" onClick={() => void navigateToStage('components')} className="iip-focus mr-2 rounded-lg border border-iip-line px-2.5 py-1 text-xs font-bold text-iip-navy hover:bg-iip-yellow-50">Volver al resumen</button>}
                     <span className="rounded-lg bg-iip-navy px-2 py-0.5 text-xs font-extrabold text-white shrink-0">
                       C{componentNumber(current.component.id)}
                     </span>
