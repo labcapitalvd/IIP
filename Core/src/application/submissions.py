@@ -38,6 +38,7 @@ from shared.models import (
     FieldChoice,
     FieldGroup,
     File,
+    FileType,
     Form,
     Grade,
     MultiChoiceOptionLink,
@@ -272,10 +273,12 @@ class SubmissionAppService:
             file_ids = {a.value_id for a in answers if isinstance(a, AnswerFile) and a.value_id}
             files = (
                 {
-                    fid: (name, fhash)
-                    for fid, name, fhash in (
+                    fid: (name, fhash, int(size), mime_type)
+                    for fid, name, fhash, size, mime_type in (
                         await session.execute(
-                            select(File.id, File.filename, File.filehash).where(File.id.in_(file_ids))
+                            select(File.id, File.filename, File.filehash, File.filesize, FileType.mime_type)
+                            .outerjoin(FileType, FileType.id == File.file_type_id)
+                            .where(File.id.in_(file_ids))
                         )
                     ).all()
                 }
@@ -322,10 +325,10 @@ class SubmissionAppService:
                         for i in ids
                     )
                 elif isinstance(a, AnswerFile):
-                    fname, fhash = files.get(a.value_id, ("", None)) if a.value_id else ("", None)
+                    fname, fhash, size, mime_type = files.get(a.value_id, ("", None, None, None)) if a.value_id else ("", None, None, None)
                     value, display = a.value_id, fname
                     if a.value_id:
-                        file_refs = [ResponseFileRefOut(id=a.value_id, filename=fname, filehash=fhash)]
+                        file_refs = [ResponseFileRefOut(id=a.value_id, filename=fname, filehash=fhash, size=size, mime_type=mime_type)]
                 elif isinstance(a, AnswerText):
                     value, display = a.value, a.value
                 else:  # pragma: no cover - tipos futuros

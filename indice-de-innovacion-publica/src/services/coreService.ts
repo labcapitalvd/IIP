@@ -45,7 +45,7 @@ interface AnswerApi {
   display: string;
   other_text?: string | null;
   other_texts?: Record<string, string> | null;
-  files?: Array<{ id: string; filename: string; filehash?: string | null }> | null;
+  files?: Array<{ id: string; filename: string; filehash?: string | null; size?: number | null; mime_type?: string | null }> | null;
 }
 
 const rawAnswerValue = (a: AnswerApi): any => {
@@ -56,6 +56,8 @@ const rawAnswerValue = (a: AnswerApi): any => {
         id: String(f.id),
         filename: f.filename,
         ...(f.filehash ? { filehash: f.filehash } : {}),
+        ...(f.size != null ? { size: f.size } : {}),
+        ...(f.mime_type ? { mime_type: f.mime_type } : {}),
       }));
       return mapped.length === 1 ? mapped[0] : mapped;
     }

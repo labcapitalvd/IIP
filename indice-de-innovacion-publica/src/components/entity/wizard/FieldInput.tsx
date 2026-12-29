@@ -62,6 +62,7 @@ interface UploadedFileRef {
   id: string;
   filename: string;
   size?: number;
+  mime_type?: string;
   filehash?: string;
 }
 
@@ -73,6 +74,7 @@ const toFileList = (v: any): UploadedFileRef[] => {
       id: String(item.id),
       filename: String(item.filename || 'Soporte adjunto'),
       size: item.size,
+      mime_type: item.mime_type ? String(item.mime_type) : undefined,
       filehash: item.filehash ? String(item.filehash) : undefined,
     }));
 };
@@ -87,7 +89,7 @@ const FileControl: React.FC<{
   a11y: Record<string, unknown>;
   loopName?: string;
 }> = ({ field, domId, value, onChange, borderCls, a11y, loopName }) => {
-  const { isPreview } = useFormSubmission();
+  const { isPreview, isSavingDraft, hasUnsavedChanges, lastDraftSavedAt } = useFormSubmission();
   const abortRef = useRef<AbortController | null>(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -189,6 +191,7 @@ const FileControl: React.FC<{
               id: `preview-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
               filename: file.name,
               size: file.size,
+              mime_type: file.type || 'application/octet-stream',
               filehash: hash ?? undefined,
             };
             current = maxFiles === 1 ? [ref] : [...current, ref];
@@ -208,6 +211,7 @@ const FileControl: React.FC<{
             id: up.id,
             filename: up.filename,
             size: up.size,
+            mime_type: up.mime_type || file.type || 'application/octet-stream',
             filehash: up.filehash ?? hash ?? undefined,
           };
           current = maxFiles === 1 ? [ref] : [...current, ref];
@@ -300,6 +304,9 @@ const FileControl: React.FC<{
               <span className="min-w-0 flex-1 truncate text-[15px] font-semibold text-iip-ink">
                 {item.filename}
               </span>
+              <span className="text-xs font-medium text-iip-muted">
+                {item.mime_type || 'Tipo no disponible'}{item.size != null ? ` · ${formatBytes(item.size)}` : ''}
+              </span>
               {item.id.startsWith('preview-') ? (
                 <span className="rounded-md bg-amber-50 border border-amber-200 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
                   Simulado (modo prueba)
@@ -385,6 +392,18 @@ const FileControl: React.FC<{
         </div>
       )}
 
+      {files.length > 0 && !isPreview && (
+        <p role="status" aria-live="polite" className="text-xs font-semibold text-iip-navy-700">
+          {isSavingDraft
+            ? 'Soporte cargado. Guardando la respuesta en el borrador…'
+            : hasUnsavedChanges
+              ? 'Soporte cargado. Guarde el borrador para conservar la respuesta.'
+              : lastDraftSavedAt
+                ? `Respuesta y soporte guardados en el borrador a las ${lastDraftSavedAt.toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' })}.`
+                : 'Soporte cargado. La respuesta aún no está confirmada en el borrador.'}
+        </p>
+      )}
+
       <p id={`${domId}-hint`} className="text-xs text-iip-muted">
         {[
           formats ? `Formatos: ${formats}` : '',
@@ -396,7 +415,7 @@ const FileControl: React.FC<{
         {(formats || field.max_file_size || maxFiles > 1) ? '. ' : ''}
         {isPreview
           ? 'Modo de prueba: este archivo es solo de simulación y no se sube al servidor.'
-          : 'Recuerda hacer clic en «Guardar borrador» para conservar este soporte en el servidor.'}
+          : 'La carga del archivo y el guardado de la respuesta son pasos distintos; confirme el estado del borrador antes de salir.'}
       </p>
       {localError && (
         <p role="alert" className="flex items-center gap-1.5 text-sm font-semibold text-rose-700">
