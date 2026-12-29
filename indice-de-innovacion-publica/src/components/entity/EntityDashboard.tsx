@@ -57,7 +57,7 @@ export const EntityDashboard: React.FC<EntityDashboardProps> = ({
   const latestSubmission = entitySubmissions[0];
 
   const completionPercent = activeAssignment
-    ? activeAssignment.completion_percentage || progress
+    ? activeAssignment.completion_percentage
     : progress;
   const isSubmitted = activeAssignment?.status === 'submitted' || !!latestSubmission;
 
