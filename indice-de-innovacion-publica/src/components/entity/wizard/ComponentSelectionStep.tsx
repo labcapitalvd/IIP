@@ -32,7 +32,7 @@ export const ComponentSelectionStep: React.FC<Props> = ({ components, initialSel
         questionFields(question).some((field) => state.answers[field.id] !== undefined && state.answers[field.id] !== null && state.answers[field.id] !== '') ||
         (state.cardEntries[question.id]?.length ?? 0) > 0
       );
-      if (hasAnswers && !window.confirm(`«${component?.label ?? 'Este componente'}» tiene respuestas en el borrador. Si lo quita, esas respuestas se conservarán, pero el componente quedará fuera del diligenciamiento y del porcentaje de avance. ¿Desea continuar?`)) return;
+      if (hasAnswers && !window.confirm(`«${component?.label ?? 'Este componente'}» tiene respuestas guardadas. Si lo quita, esas respuestas se descartarán del borrador y el componente quedará fuera del porcentaje de avance. ¿Desea continuar?`)) return;
     }
     toggle(id);
   };
