@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -43,8 +43,13 @@ from shared.models import (
     Grade,
     MultiChoiceOptionLink,
     Question,
+    ResourceRole,
+    Section,
     Submission,
     SubmissionStatusType,
+    AssignmentIndicatorResponsibility,
+    UserFormAssignment,
+    User,
     UserActorLink,
 )
 
@@ -58,8 +63,30 @@ class SubmissionAppService:
     ):
         self.submission_service = submission_service or SubmissionService()
 
+    @staticmethod
+    async def _answer_indicator_maps(session, form_id: UUID):
+        question_rows = await session.execute(
+            select(Question.id, Question.section_id)
+            .join(Section, Section.id == Question.section_id)
+            .where(Section.form_id == form_id)
+        )
+        field_rows = await session.execute(
+            select(Field.id, Question.section_id)
+            .join(FieldGroup, FieldGroup.id == Field.field_group_id)
+            .join(CardTemplate, CardTemplate.id == FieldGroup.card_template_id)
+            .join(Question, Question.id == CardTemplate.question_id)
+            .join(Section, Section.id == Question.section_id)
+            .where(Section.form_id == form_id)
+        )
+        return dict(question_rows.all()), dict(field_rows.all())
+
     async def create_submission(
-        self, user_id: str, form_id: str, data: Any, as_draft: bool = False
+        self,
+        user_id: str,
+        form_id: str,
+        data: Any,
+        as_draft: bool = False,
+        expected_updated_at: datetime | None = None,
     ):
         async with SubmissionUoW() as uow:
             submission = await self.submission_service.process_submission(
@@ -68,6 +95,7 @@ class SubmissionAppService:
                 items=data,
                 uow=uow,
                 as_draft=as_draft,
+                expected_updated_at=expected_updated_at,
             )
             return submission
 
@@ -225,6 +253,48 @@ class SubmissionAppService:
                 .scalars()
                 .all()
             )
+            if not await is_admin(session, requester_id):
+                requester_role_id = await session.scalar(
+                    select(UserActorLink.resource_role_id).where(UserActorLink.user_id == requester_id)
+                )
+                requester_role = (
+                    await session.scalar(select(ResourceRole.code).where(ResourceRole.id == requester_role_id))
+                    if requester_role_id
+                    else None
+                )
+                if requester_role == "editor":
+                    allowed_indicators = set(
+                        (
+                            await session.scalars(
+                                select(AssignmentIndicatorResponsibility.indicator_id)
+                                .join(UserFormAssignment, UserFormAssignment.id == AssignmentIndicatorResponsibility.assignment_id)
+                                .where(
+                                    UserFormAssignment.form_id == row[1].id,
+                                    AssignmentIndicatorResponsibility.user_id == requester_id,
+                                )
+                            )
+                        ).all()
+                    )
+                    question_sections, field_sections = await self._answer_indicator_maps(session, row[1].id)
+                    answers = [
+                        answer
+                        for answer in answers
+                        if (
+                            question_sections.get(answer.question_id)
+                            if isinstance(answer, AnswerCardEntry)
+                            else field_sections.get(answer.field_id)
+                        ) in allowed_indicators
+                    ]
+            answer_authors = {
+                aid: username
+                for aid, username in (
+                    await session.execute(
+                        select(Answer.id, User.username)
+                        .join(User, User.id == Answer.updated_by_user_id)
+                        .where(Answer.id.in_([answer.id for answer in answers]))
+                    )
+                ).all()
+            } if answers else {}
 
             field_ids = {a.field_id for a in answers}
             fields = {
@@ -339,6 +409,8 @@ class SubmissionAppService:
                     field_label=label,
                     question_id=qid,
                     question_label=qlabel,
+                    updated_at=a.updated_at,
+                    updated_by_name=answer_authors.get(a.id),
                     type=a.discriminator,
                     value=value,
                     display=display,

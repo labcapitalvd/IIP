@@ -43,6 +43,7 @@ class TargetTable(CoreTargetTable):
     ACTORS = TableInfo("actors", "actors")
     LINK_USER_ACTOR = TableInfo("user_actor_links", "links")
     USER_FORM_ASSIGNMENTS = TableInfo("user_form_assignments", "links")
+    ASSIGNMENT_INDICATOR_RESPONSIBILITIES = TableInfo("assignment_indicator_responsibilities", "links")
 
     # --- Reference Schema (Extended) ---
     FIELD_TYPES = TableInfo("field_types", "reference")

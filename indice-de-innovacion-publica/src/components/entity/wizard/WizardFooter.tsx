@@ -14,9 +14,11 @@ interface Props {
   hasUnsavedChanges: boolean;
   savedAt: Date | null;
   saveError: string | null;
+  saveConflict?: boolean;
   onPrev: () => void;
   onNext: () => void;
   onSave: () => void;
+  onReloadCurrent?: () => void;
 }
 
 const time = (d: Date) => formatShortSavedAt(d) ?? '';
@@ -32,9 +34,11 @@ export const WizardFooter: React.FC<Props> = ({
   hasUnsavedChanges,
   savedAt,
   saveError,
+  saveConflict = false,
   onPrev,
   onNext,
   onSave,
+  onReloadCurrent,
 }) => {
   const statusText = isPreview
     ? ''
@@ -89,6 +93,16 @@ export const WizardFooter: React.FC<Props> = ({
                   >
                     <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Reintentar
                   </button>
+                  {saveConflict && onReloadCurrent && (
+                    <button
+                      type="button"
+                      onClick={onReloadCurrent}
+                      disabled={isSaving}
+                      className="iip-focus inline-flex items-center gap-1 rounded-lg border border-iip-navy/30 bg-iip-sky px-2 py-1 font-bold text-iip-navy hover:bg-iip-sky/70 disabled:opacity-60"
+                    >
+                      Recargar versión actual
+                    </button>
+                  )}
                 </>
               ) : isSaving ? (
                 <span className="flex items-center gap-1 font-semibold text-iip-navy">

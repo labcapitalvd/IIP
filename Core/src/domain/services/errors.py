@@ -161,6 +161,16 @@ class AssignmentTargetNotFoundError(FormError):
     message = "The user or the form to assign could not be found."
 
 
+class AssignmentResponsibilityForbiddenError(FormError):
+    status_code = 403
+    message = "Solo el responsable Owner de la entidad puede coordinar indicadores."
+
+
+class AssignmentResponsibilityInvalidError(FormError):
+    status_code = 422
+    message = "Cada responsable debe ser Editor de la misma entidad y cada indicador debe pertenecer al formulario seleccionado."
+
+
 class SubmissionError(BaseDomainError):
     """Base error for submission (form answers) domain logic."""
 
@@ -181,6 +191,16 @@ class SubmissionActorMissingError(SubmissionError):
 class SubmissionAlreadySubmittedError(SubmissionError):
     status_code = 409
     message = "This entity already submitted this form; it can no longer be modified."
+
+
+class SubmissionConflictError(SubmissionError):
+    status_code = 409
+    message = "El borrador cambió desde que se cargó. Recargue la versión actual antes de guardar sus cambios."
+
+
+class SubmissionScopeError(SubmissionError):
+    status_code = 403
+    message = "Esta cuenta solo puede diligenciar indicadores asignados; el Owner de la entidad es quien puede radicar el formulario."
 
 
 class SubmissionInvalidError(SubmissionError):

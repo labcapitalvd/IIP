@@ -10,6 +10,7 @@ import { buildIndicatorRefs, progressOf, validateIndicator } from '../../../util
 import { SubmissionReviewModal } from '../SubmissionReviewModal';
 import { AnswersReport } from './AnswersReport';
 import { ComponentSelectionStep } from './ComponentSelectionStep';
+import { AssignmentResponsibilities } from './AssignmentResponsibilities';
 import { ComponentSidebar } from './ComponentSidebar';
 import { GeneralInfoStep } from './GeneralInfoStep';
 import { HelpPanel } from './HelpPanel';
@@ -66,10 +67,19 @@ export const GuidedDiagnostic: React.FC<Props> = ({
   const [index, setIndex] = useState(0);
   const [showReviewModal, setShowReviewModal] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveConflict, setSaveConflict] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [showAnswers, setShowAnswers] = useState(false);
   const [previewNoticeDismissed, setPreviewNoticeDismissed] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+
+  useEffect(() => {
+    const scope = !isPreview && assignment.resource_role_code === 'editor'
+      ? assignment.responsible_indicator_ids ?? []
+      : null;
+    ctx.setSubmissionIndicatorScope(scope);
+    return () => ctx.setSubmissionIndicatorScope(null);
+  }, [assignment.resource_role_code, assignment.responsible_indicator_ids, ctx.setSubmissionIndicatorScope, isPreview]);
 
   useEffect(() => {
     if (!helpOpen) return;
@@ -100,8 +110,9 @@ export const GuidedDiagnostic: React.FC<Props> = ({
       return;
     }
     const valid = (assignment.selected_component_ids ?? []).filter((id) => rawForm.sections.some((c) => c.id === id));
+    const hasResponsibilities = assignment.resource_role_code === 'editor' && (assignment.responsible_indicator_ids?.length ?? 0) > 0;
     setSelectedComponentIds(valid.length ? valid : null);
-    setStage(assignment.status === 'submitted' ? 'done' : valid.length ? 'fill' : 'info');
+    setStage(assignment.status === 'submitted' ? 'done' : valid.length || hasResponsibilities ? 'fill' : 'info');
     setIndex(readPos(assignment.id));
     setSynced(true);
   }, [ready, synced, isPreview, assignment, rawForm, setSelectedComponentIds]);
@@ -139,8 +150,16 @@ export const GuidedDiagnostic: React.FC<Props> = ({
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, [ctx.hasUnsavedChanges, ctx.submitSuccess, stage]);
 
-  const refs = useMemo(() => buildIndicatorRefs(rawForm, selectedComponentIds), [rawForm, selectedComponentIds]);
-  const allRefs = useMemo(() => buildIndicatorRefs(rawForm, null), [rawForm]);
+  const isScopedEditor = !isPreview && assignment.resource_role_code === 'editor';
+  const assignedIndicatorIds = assignment.responsible_indicator_ids ?? [];
+  const refs = useMemo(() => {
+    const all = buildIndicatorRefs(rawForm, selectedComponentIds);
+    return isScopedEditor ? all.filter((ref) => assignedIndicatorIds.includes(ref.indicator.id)) : all;
+  }, [rawForm, selectedComponentIds, isScopedEditor, assignedIndicatorIds]);
+  const allRefs = useMemo(() => {
+    const all = buildIndicatorRefs(rawForm, null);
+    return isScopedEditor ? all.filter((ref) => assignedIndicatorIds.includes(ref.indicator.id)) : all;
+  }, [rawForm, isScopedEditor, assignedIndicatorIds]);
   const state = useMemo(() => ({ answers, cardEntries }), [answers, cardEntries]);
   const formQuestions = useMemo(() => allQuestions(rawForm), [rawForm]);
   const overall = useMemo(() => progressOf(refs, state, formQuestions), [refs, state, formQuestions]);
@@ -229,11 +248,29 @@ export const GuidedDiagnostic: React.FC<Props> = ({
 
   const handleSave = async () => {
     setSaveError(null);
+    setSaveConflict(false);
     try {
       await ctx.saveDraft();
       onProgressChanged();
     } catch (e: any) {
       setSaveError(e?.message || 'No se pudo guardar el borrador.');
+      setSaveConflict(e?.status === 409);
+    }
+  };
+
+  const reloadLatestDraft = async () => {
+    try {
+      const rows = await coreService.listSubmissions();
+      const latest = rows
+        .filter((row) => row.form_id === assignment.form_id && row.actor_id === assignment.actor_id && row.status_code === 'draft')
+        .sort((a, b) => Date.parse(b.submitted_at) - Date.parse(a.submitted_at))[0];
+      if (!latest) throw new Error('No se encontró un borrador actual para recargar.');
+      ctx.loadSubmissionForReview(await coreService.getSubmission(latest.id));
+      onProgressChanged();
+      setSaveError(null);
+      setSaveConflict(false);
+    } catch (e: any) {
+      setSaveError(e?.message || 'No se pudo recargar la versión actual.');
     }
   };
 
@@ -246,6 +283,7 @@ export const GuidedDiagnostic: React.FC<Props> = ({
         onProgressChanged();
       } catch (e: any) {
         setSaveError(e?.message || 'No se pudo guardar el borrador. Permanece en esta etapa e inténtelo de nuevo.');
+        setSaveConflict(e?.status === 409);
         return;
       }
     }
@@ -311,7 +349,7 @@ export const GuidedDiagnostic: React.FC<Props> = ({
       ) : (
         <WizardHeader onExit={onExit} dueDate={assignment.due_date} status={effectiveStage === 'done' ? 'submitted' : assignment.status} />
       )}
-      <Stepper current={effectiveStage} onNavigate={navigateToStage} />
+      <Stepper current={effectiveStage} onNavigate={navigateToStage} disabledStages={isScopedEditor ? ['info', 'components'] : []} />
 
       <main className="mx-auto w-full min-w-0 max-w-[1500px] flex-1 px-4 py-4 pb-28 sm:px-6">
         {restoring && (
@@ -324,7 +362,14 @@ export const GuidedDiagnostic: React.FC<Props> = ({
         {effectiveStage === 'info' && <GeneralInfoStep assignment={assignment} form={rawForm} onContinue={() => setStage('components')} />}
 
         {effectiveStage === 'components' && (
-          <ComponentSelectionStep components={rawForm.sections} initialSelected={selectedComponentIds ?? []} state={state} onConfirm={confirmSelection} />
+          <>
+            <ComponentSelectionStep components={rawForm.sections} initialSelected={selectedComponentIds ?? []} state={state} onConfirm={confirmSelection} />
+            {!isPreview && assignment.resource_role_code === 'owner' && (
+              <div className="mx-auto w-full max-w-5xl">
+                <AssignmentResponsibilities assignmentId={assignment.id} form={rawForm} selectedComponentIds={selectedComponentIds} state={state} />
+              </div>
+            )}
+          </>
         )}
 
         {effectiveStage === 'fill' &&
@@ -340,7 +385,7 @@ export const GuidedDiagnostic: React.FC<Props> = ({
                   }`}
                 >
                   <nav aria-label="Ubicación actual" className="flex min-w-0 flex-wrap items-center gap-1.5 text-sm">
-                    {!isPreview && <button type="button" onClick={() => void navigateToStage('components')} className="iip-focus mr-2 rounded-lg border border-iip-line px-2.5 py-1 text-xs font-bold text-iip-navy hover:bg-iip-yellow-50">Volver al resumen</button>}
+                    {!isPreview && !isScopedEditor && <button type="button" onClick={() => void navigateToStage('components')} className="iip-focus mr-2 rounded-lg border border-iip-line px-2.5 py-1 text-xs font-bold text-iip-navy hover:bg-iip-yellow-50">Volver al resumen</button>}
                     <span className="rounded-lg bg-iip-navy px-2 py-0.5 text-xs font-extrabold text-white shrink-0">
                       C{componentNumber(current.component.id)}
                     </span>
@@ -372,6 +417,7 @@ export const GuidedDiagnostic: React.FC<Props> = ({
                 <h3 id="indicator-title" ref={headingRef} tabIndex={-1} className={`${isPreview ? 'scroll-mt-56 sm:scroll-mt-36' : 'scroll-mt-24'} scroll-mb-28 text-lg font-extrabold leading-snug outline-none sm:text-xl`}>
                   Indicador {allRefs.findIndex((r) => r.indicator.id === current.indicator.id) + 1}. {current.indicator.label}
                 </h3>
+                {isScopedEditor && <p className="mt-2 text-xs font-semibold text-iip-navy">Responsable asignado: {user?.contact_person || user?.username || 'su cuenta'}</p>}
                 {current.indicator.description && <p className="mt-2 text-[15px] leading-relaxed text-iip-muted">{current.indicator.description}</p>}
 
                 <div className="mt-6">
@@ -412,8 +458,9 @@ export const GuidedDiagnostic: React.FC<Props> = ({
             allFormQuestions={formQuestions}
             componentNumber={componentNumber}
             isPreview={isPreview}
+            canSubmit={!isScopedEditor}
             onEdit={(i, qId) => go(i, true, qId)}
-            onSelectComponents={() => setStage('components')}
+            onSelectComponents={isScopedEditor ? undefined : () => setStage('components')}
             onBack={() => go(safeIndex)}
             onSubmit={() => setShowReviewModal(true)}
           />
@@ -491,9 +538,11 @@ export const GuidedDiagnostic: React.FC<Props> = ({
           hasUnsavedChanges={ctx.hasUnsavedChanges}
           savedAt={ctx.lastDraftSavedAt}
           saveError={saveError}
+          saveConflict={saveConflict}
           onPrev={() => go(safeIndex - 1)}
           onNext={handleNext}
           onSave={handleSave}
+          onReloadCurrent={reloadLatestDraft}
         />
       )}
 

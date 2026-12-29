@@ -149,6 +149,7 @@ class RequestResolveReopen(BaseSchema):
 class ResponseSubmissionCreated(ResponseMessageSchema):
     submission_id: UUID
     submission_status: Literal["draft", "submitted"]
+    updated_at: datetime
 
 
 class ResponseSubmissionSummary(BaseSchema):
@@ -173,6 +174,8 @@ class ResponseAnswerOut(BaseSchema):
     field_label: str
     question_id: UUID
     question_label: str
+    updated_at: datetime
+    updated_by_name: str | None = None
     type: str
     value: Any = Field(
         default=None,

@@ -193,6 +193,31 @@ class UserFormAssignment(Base):
     )
 
 
+class AssignmentIndicatorResponsibility(Base):
+    """Responsable editor de un indicador dentro de una asignaciÃ³n de formulario."""
+
+    __tablename__ = TargetTable.ASSIGNMENT_INDICATOR_RESPONSIBILITIES.table
+    __table_args__ = ({"schema": TargetTable.ASSIGNMENT_INDICATOR_RESPONSIBILITIES.schema},)
+
+    assignment_id: Mapped[UUID] = column_fk(
+        target=f"{TargetTable.USER_FORM_ASSIGNMENTS.fq_name}.id",
+        primary_key=True,
+        ondelete="CASCADE",
+    )
+    indicator_id: Mapped[UUID] = column_fk(
+        target=f"{TargetTable.SECTIONS.fq_name}.id",
+        primary_key=True,
+        ondelete="CASCADE",
+    )
+    user_id: Mapped[UUID] = column_fk(
+        target=f"{TargetTable.USERS.fq_name}.id", ondelete="CASCADE"
+    )
+    assigned_by_user_id: Mapped[UUID] = column_fk(
+        target=f"{TargetTable.USERS.fq_name}.id", ondelete="CASCADE"
+    )
+    updated_at: Mapped[datetime] = column_updated_at()
+
+
 class SubmissionReopenRequest(Base):
     """
     Solicitud de una entidad para modificar un formulario ya enviado.

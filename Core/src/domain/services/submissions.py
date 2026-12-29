@@ -1,3 +1,4 @@
+from datetime import datetime
 from uuid import UUID, uuid4
 
 from sqlalchemy import select
@@ -5,8 +6,10 @@ from sqlalchemy.orm import selectinload
 
 from shared.enums import SubmissionStatusesEnum
 from shared.models import (
+    Answer,
     CardTemplate,
     AnswerCardEntry,
+    AssignmentIndicatorResponsibility,
     Field,
     FieldChoice,
     FieldGroup,
@@ -16,17 +19,21 @@ from shared.models import (
     FieldDependency,
     Question,
     QuestionLoopReference,
+    ResourceRole,
     RuleType,
     Section,
     Submission,
+    UserFormAssignment,
 )
 
 from domain.factories.answer_factory import AnswerFactory
 from domain.services.errors import (
     SubmissionActorMissingError,
     SubmissionAlreadySubmittedError,
+    SubmissionConflictError,
     SubmissionFormNotFoundError,
     SubmissionInvalidError,
+    SubmissionScopeError,
 )
 from domain.services.numeric_rules import numeric_range_error, numeric_spec
 from infrastructure.uow.Submission import SubmissionUoW
@@ -34,6 +41,95 @@ from schemas.submissions import CardEntryAnswerIn, SubmissionItemIn
 
 
 class SubmissionService:
+    async def _responsible_indicators(
+        self, uow: SubmissionUoW, user_id: UUID, form_id: UUID, resource_role_id: UUID | None
+    ) -> set[UUID] | None:
+        session = uow.session
+        role_code = (
+            await session.scalar(select(ResourceRole.code).where(ResourceRole.id == resource_role_id))
+            if resource_role_id
+            else None
+        )
+        if role_code == "owner":
+            return None
+        if role_code != "editor":
+            raise SubmissionScopeError()
+        return set(
+            (
+                await session.scalars(
+                    select(AssignmentIndicatorResponsibility.indicator_id)
+                    .join(UserFormAssignment, UserFormAssignment.id == AssignmentIndicatorResponsibility.assignment_id)
+                    .where(
+                        UserFormAssignment.form_id == form_id,
+                        AssignmentIndicatorResponsibility.user_id == user_id,
+                    )
+                )
+            ).all()
+        )
+
+    @staticmethod
+    async def _question_and_field_indicators(uow: SubmissionUoW, form_id: UUID):
+        question_rows = await uow.session.execute(
+            select(Question.id, Question.section_id)
+            .join(Section, Section.id == Question.section_id)
+            .where(Section.form_id == form_id)
+        )
+        field_rows = await uow.session.execute(
+            select(Field.id, Question.section_id)
+            .join(FieldGroup, FieldGroup.id == Field.field_group_id)
+            .join(CardTemplate, CardTemplate.id == FieldGroup.card_template_id)
+            .join(Question, Question.id == CardTemplate.question_id)
+            .join(Section, Section.id == Question.section_id)
+            .where(Section.form_id == form_id)
+        )
+        return dict(question_rows.all()), dict(field_rows.all())
+
+    async def _validate_editor_scope(
+        self,
+        uow: SubmissionUoW,
+        form_id: UUID,
+        items: list[SubmissionItemIn],
+        allowed_indicators: set[UUID],
+    ) -> None:
+        question_indicators, field_indicators = await self._question_and_field_indicators(uow, form_id)
+        for item in items:
+            if isinstance(item, CardEntryAnswerIn):
+                in_scope = question_indicators.get(item.question_id) in allowed_indicators
+                in_scope = in_scope and all(
+                    field_indicators.get(child.field_id) in allowed_indicators for child in item.answers
+                )
+            else:
+                in_scope = field_indicators.get(item.field_id) in allowed_indicators
+            if not in_scope:
+                raise SubmissionScopeError()
+
+    async def _preserve_unassigned_answers(
+        self,
+        uow: SubmissionUoW,
+        previous_id: UUID,
+        submission: Submission,
+        form_id: UUID,
+        allowed_indicators: set[UUID],
+    ) -> Submission | None:
+        previous = await uow.session.scalar(
+            select(Submission)
+            .options(selectinload(Submission.answers))
+            .where(Submission.id == previous_id)
+            .with_for_update()
+        )
+        if previous is None:
+            return None
+        question_indicators, field_indicators = await self._question_and_field_indicators(uow, form_id)
+        for answer in list(previous.answers):
+            indicator_id = (
+                question_indicators.get(answer.question_id)
+                if isinstance(answer, AnswerCardEntry)
+                else field_indicators.get(answer.field_id)
+            )
+            if indicator_id not in allowed_indicators:
+                answer.submission = submission
+        return previous
+
     async def process_submission(
         self,
         user_id: UUID,
@@ -41,6 +137,7 @@ class SubmissionService:
         items: list[SubmissionItemIn],
         uow: SubmissionUoW,
         as_draft: bool = False,
+        expected_updated_at: datetime | None = None,
     ) -> Submission:
         """
         Valida las respuestas contra el formulario y las guarda como radicado de la
@@ -71,25 +168,51 @@ class SubmissionService:
             user_id=user_id,
             as_draft=as_draft,
         )
+        allowed_indicators = await self._responsible_indicators(
+            uow, user_id, form_id, actor_link.resource_role_id
+        )
+        if allowed_indicators is not None:
+            if not as_draft:
+                raise SubmissionScopeError()
+            await self._validate_editor_scope(uow, form_id, items, allowed_indicators)
 
         # Un borrador previo se reemplaza; un envío definitivo no se puede pisar.
-        for previous, previous_code in await uow.submissions.list_for_actor_form(
-            actor_link.actor_id, form_id
+        previous_submissions = await uow.submissions.list_for_actor_form(
+            actor_link.actor_id,
+            form_id,
+            for_update=expected_updated_at is not None or allowed_indicators is not None,
+        )
+        drafts = [
+            previous
+            for previous, previous_code in previous_submissions
+            if previous_code == SubmissionStatusesEnum.DRAFT.code
+        ]
+        if expected_updated_at is not None and (
+            len(drafts) != 1 or drafts[0].updated_at != expected_updated_at
         ):
+            raise SubmissionConflictError()
+        submission = self.build_submission(actor_link.actor_id, form_id, status.id, items, user_id=user_id)
+        if allowed_indicators is not None and drafts:
+            await self._preserve_unassigned_answers(
+                uow, drafts[0].id, submission, form_id, allowed_indicators
+            )
+        for previous, previous_code in previous_submissions:
             if previous_code != SubmissionStatusesEnum.DRAFT.code:
                 raise SubmissionAlreadySubmittedError()
             await uow.session.delete(previous)
         await uow.session.flush()
 
-        submission = self.build_submission(
-            actor_link.actor_id, form_id, status.id, items
-        )
         uow.submissions.add(submission)
         await uow.session.flush()
         return submission
 
     def build_submission(
-        self, actor_id: UUID, form_id: UUID, status_id: UUID, items: list[SubmissionItemIn]
+        self,
+        actor_id: UUID,
+        form_id: UUID,
+        status_id: UUID,
+        items: list[SubmissionItemIn],
+        user_id: UUID | None = None,
     ) -> Submission:
         """Arma el radicado (sin guardarlo) con sus respuestas, tarjetas y vínculos."""
         submission = Submission(actor_id=actor_id, form_id=form_id, status_id=status_id)
@@ -98,6 +221,7 @@ class SubmissionService:
         for item in self._parents_first(items):
             if isinstance(item, CardEntryAnswerIn):
                 answer = AnswerFactory.create_answer(item)
+                answer.updated_by_user_id = user_id
                 answer.submission = submission
                 submission.answers.append(answer)
                 answer.id = uuid4()
@@ -107,11 +231,13 @@ class SubmissionService:
                     answer.parent_entry_id = created[item.parent_ref].id  # type: ignore[attr-defined]
                 for child_item in item.answers:
                     for child in AnswerFactory.create_answers(child_item):
+                        child.updated_by_user_id = user_id
                         child.submission = submission
                         child.card_entry = answer  # type: ignore[assignment]
                         submission.answers.append(child)
             else:
                 for answer in AnswerFactory.create_answers(item):
+                    answer.updated_by_user_id = user_id
                     answer.submission = submission
                     submission.answers.append(answer)
         return submission

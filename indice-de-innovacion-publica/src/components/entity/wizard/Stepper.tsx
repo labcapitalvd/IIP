@@ -14,9 +14,10 @@ export const STAGES: { id: WizardStage; label: string }[] = [
 interface StepperProps {
   current: WizardStage;
   onNavigate?: (stage: WizardStage) => void;
+  disabledStages?: WizardStage[];
 }
 
-export const Stepper: React.FC<StepperProps> = ({ current, onNavigate }) => {
+export const Stepper: React.FC<StepperProps> = ({ current, onNavigate, disabledStages = [] }) => {
   const currentIdx = STAGES.findIndex((s) => s.id === current);
   return (
     <nav aria-label="Etapas del diligenciamiento" className="bg-white px-4 pb-3 pt-4 sm:px-6">
@@ -39,7 +40,7 @@ export const Stepper: React.FC<StepperProps> = ({ current, onNavigate }) => {
               <button
                 type="button"
                 className={`relative z-10 flex flex-col items-center gap-1.5 select-none rounded-lg px-1 ${done && onNavigate ? 'cursor-pointer hover:text-iip-navy focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-iip-navy' : 'cursor-default'}`}
-                disabled={!done || current === 'done' || !onNavigate}
+                disabled={!done || current === 'done' || !onNavigate || disabledStages.includes(s.id)}
                 onClick={() => onNavigate?.(s.id)}
                 aria-label={done ? `Volver a ${s.label}` : s.label}
               >

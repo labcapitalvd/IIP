@@ -465,7 +465,10 @@ export const flattenForEntity = (form: IIPForm): IIPForm => ({
     getVariables(c).map((v) => ({
       ...v,
       children: undefined,
-      questions: [...(v.questions ?? []), ...getIndicators(v).flatMap((i) => i.questions ?? [])],
+      questions: [
+        ...(v.questions ?? []).map((q) => ({ ...q, indicator_id: v.id })),
+        ...getIndicators(v).flatMap((i) => (i.questions ?? []).map((q) => ({ ...q, indicator_id: i.id }))),
+      ],
     }))
   ),
 });

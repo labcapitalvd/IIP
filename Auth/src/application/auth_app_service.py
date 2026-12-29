@@ -5,6 +5,7 @@ from typing import Any
 from uuid import UUID
 
 from uuid_utils import uuid7
+from sqlalchemy import select
 
 from domain import PermissionCompiler, TokenDomainService, UserDomainService
 from domain import (
@@ -197,6 +198,7 @@ class AuthAppService:
             actor_id=actor.id if actor else None,
             actor_label=actor.label if actor else None,
             actor_segment_label=segment.label if segment else None,
+            resource_role_code=link.resource_role.code if link and link.resource_role else None,
             contact_person=user.details.name if user.details else None,
             phone=user.details.phone if user.details else None,
         )
@@ -234,6 +236,14 @@ class AuthAppService:
                         user.details.name = data.contact_person
                     if data.phone is not None:
                         user.details.phone = data.phone
+            if data.resource_role_code is not None:
+                actor_link = await uow.session.scalar(
+                    select(UserActorLink).where(UserActorLink.user_id == user_id)
+                )
+                resource_role = await uow.resource_roles.get_by_code(data.resource_role_code)
+                if actor_link is None or resource_role is None:
+                    raise InvalidUserOperation("Entity role can only be set for a linked account.")
+                actor_link.resource_role_id = resource_role.id
 
     async def delete_user(self, requester_id: UUID, user_id: UUID) -> None:
         async with AuthUoW() as uow:

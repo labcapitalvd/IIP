@@ -45,6 +45,8 @@ class UserRepository(BaseRepository[User]):
                     UserSystemRoleLink.system_role
                 ),
                 selectinload(User.actor_links)
+                .selectinload(UserActorLink.resource_role),
+                selectinload(User.actor_links)
                 .selectinload(UserActorLink.actor)
                 .selectinload(Actor.actor_segment),
             )
