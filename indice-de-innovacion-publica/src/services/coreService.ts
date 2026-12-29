@@ -104,7 +104,7 @@ const mapSubmissionSummary = (s: SubmissionSummaryApi): EntitySubmission => ({
         ? s.status
         : 'submitted',
   status_code: s.status,
-  completion_percentage: s.status === 'draft' ? 50 : 100,
+  completion_percentage: s.status === 'draft' ? 0 : 100,
   answer_count: s.answer_count,
   card_count: s.card_count,
   payload: [],
