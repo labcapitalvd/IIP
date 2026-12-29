@@ -410,6 +410,7 @@ const FileControl: React.FC<{
 
 export const FieldInput: React.FC<FieldInputProps> = ({ field, value, onChange, error, domId, hideLabel, loopName }) => {
   const errId = `${domId}-err`;
+  const type = field.field_type_code;
   const shownError = error ?? (type === 'numeric' ? numericRuleError(field, value) ?? undefined : undefined);
   const hasError = !!shownError;
   const a11y = {
@@ -419,7 +420,6 @@ export const FieldInput: React.FC<FieldInputProps> = ({ field, value, onChange, 
     ...(hideLabel && field.label ? { 'aria-label': field.label } : {}),
   };
   const borderCls = hasError ? 'border-rose-400 bg-rose-50/50' : 'border-iip-line';
-  const type = field.field_type_code;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const syncTextareaHeight = useCallback(() => {
